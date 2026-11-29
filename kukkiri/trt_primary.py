@@ -97,10 +97,21 @@ class TrtPrimary:
 
                 adopt_untagged(path, gpu_tag())
             if path is not None and path.exists():
+                import logging
+                import sys
+
+                quiet = [logging.getLogger(n) for n in ("torch.export", "torch._export", "torch_tensorrt")]
+                levels = [q.level for q in quiet]
+                for q in quiet:
+                    q.setLevel(logging.CRITICAL)
                 try:
                     return _GraphedStep(torch_tensorrt.load(str(path)).module(), ex)
                 except Exception:
-                    pass
+                    print(f"cached GPU engine {path.name} does not fit this GPU or TensorRT: building it again "
+                          "(a few minutes, once)", file=sys.stderr)
+                finally:
+                    for q, lv in zip(quiet, levels):
+                        q.setLevel(lv)
             with torch.no_grad():
                 trt_mod = torch_tensorrt.compile(
                     step,

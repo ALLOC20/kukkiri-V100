@@ -55,3 +55,4 @@ Type: filesandordirs; Name: "{app}\weights"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{localappdata}\kukkiri\logs"

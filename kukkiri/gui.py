@@ -653,6 +653,12 @@ class MainWindow(QMainWindow):
             return
         from datetime import datetime
 
+        if line == getattr(self, "_full_last", None):
+            self._full_rep = getattr(self, "_full_rep", 1) + 1
+            return
+        if getattr(self, "_full_rep", 1) > 1:
+            self._full_log.append(f"         x {self._full_rep}")
+        self._full_last, self._full_rep = line, 1
         self._full_log.append(f"{datetime.now():%H:%M:%S} {line}")
         del self._full_log[:-20000]
 
@@ -668,8 +674,20 @@ class MainWindow(QMainWindow):
             return
         head = [f"kukkiri {__version__}, model {self.model.currentData()}, {platform.platform()}, "
                 f"Python {platform.python_version()}", ""]
-        Path(path).write_text("\n".join(head + self._full_log) + "\n", encoding="utf-8")
+        pending = [f"         x {self._full_rep}"] if getattr(self, "_full_rep", 1) > 1 else []
+        Path(path).write_text(self._scrub("\n".join(head + self._full_log + pending)) + "\n", encoding="utf-8")
         self.statusBar().showMessage(tr("Log saved to {path}", path=path), 8000)
+
+    def _scrub(self, text: str) -> str:
+        folders = list(dict.fromkeys(str(p.parent) for job in self.jobs for p in (job.src, job.output) if p is not None))
+        names = list(dict.fromkeys(job.src.stem for job in self.jobs if len(job.src.stem) > 3))
+        for n, f in sorted(enumerate(folders, 1), key=lambda x: -len(x[1])):
+            if len(f) > 3:
+                text = text.replace(f, f"<folder {n}>").replace(f.replace("\\", "/"), f"<folder {n}>")
+        for n, name in sorted(enumerate(names, 1), key=lambda x: -len(x[1])):
+            text = text.replace(name, f"<video {n}>")
+        home = str(Path.home())
+        return text.replace(home, "~").replace(home.replace("\\", "/"), "~")
 
     def _system_check(self) -> None:
         CheckDialog(self, ["-m", "kukkiri", "check", "--weights", self.weights.text(),
@@ -876,7 +894,7 @@ class MainWindow(QMainWindow):
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self._read)
         self.proc.finished.connect(self._finished)
-        self._log_stage = None
+        self._log_stage, self._log_held = None, None
         self._log_full(f"--- {job.src.name} -> {job.output}")
         self._log_full("$ kukkiri " + " ".join(args[2:] if args[:2] == ["-m", "kukkiri"] else args))
         self.log.appendPlainText(f"--- {job.src.name} -> {job.output}")
@@ -893,13 +911,18 @@ class MainWindow(QMainWindow):
                 continue
             m = _PROGRESS_RE.match(line)
             if not m:
+                if getattr(self, "_log_held", None):
+                    self._log_full(self._log_held)
+                    self._log_held = None
                 self._log_full(line)
             if m:
                 stage, pct, eta, fps = m.group(1), float(m.group(2)), m.group(3), m.group(4)
                 now = time.monotonic()
-                if stage != self._log_stage or now - self._log_tick >= 30:
-                    self._log_stage, self._log_tick = stage, now
+                if stage != self._log_stage or now - self._log_tick >= 120:
+                    self._log_stage, self._log_tick, self._log_held = stage, now, None
                     self._log_full(line)
+                else:
+                    self._log_held = line
                 label = {"remaster": "Restoring", "remux": "Finishing", "preparing": "Preparing",
                          "download": "Downloading weights", "detect": "Finding mosaics",
                          "ltx": "Restoring with LTX"}.get(stage, stage)
@@ -919,6 +942,10 @@ class MainWindow(QMainWindow):
 
     def _finished(self, code: int, _status) -> None:
         row, job = self.current, self.jobs[self.current]
+        if getattr(self, "_log_held", None):
+            self._log_full(self._log_held)
+            self._log_held = None
+        self._log_full(f"(exit code {code}{f' = 0x{code & 0xFFFFFFFF:08X}' if code < 0 or code > 255 else ''})")
         self._end_watch(row, done=(code == 0 or self._done) and not (self.cancelled and not self._done))
         if self.cancelled and not self._done:
             self._set(row, "Stopped", 0, "", "")

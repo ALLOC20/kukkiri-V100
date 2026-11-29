@@ -11,15 +11,14 @@ license = "GPL-3.0-only AND Apache-2.0"
 license-files = ["LICENSE", "LICENSE-EXCEPTION.md", "NOTICE.md", "licenses/*"]
 requires-python = ">=3.10"
 dependencies = [
-    "torch>=2.8",
-    "torchvision>=0.23",
-    "torchvision>=0.29; sys_platform == 'darwin'",  # deformable convolution on the Apple GPU
+    "torch>=2.14",  # older ones fail at run time (e.g. 2.8: CUDA graph capture in the fast kiyo path)
+    "torchvision>=0.29",
     "numpy>=1.26",
     "opencv-python-headless>=4.10",
     "rfdetr>=1.10",
     "PyNvVideoCodec>=2.0; sys_platform != 'darwin'",
     "tensorrt>=10; sys_platform != 'darwin'",
-    "torch-tensorrt>=2.8; sys_platform != 'darwin'",
+    "torch-tensorrt>=2.14; sys_platform != 'darwin'",
     "onnx>=1.16; sys_platform != 'darwin'",
     "onnxconverter-common>=1.14; sys_platform != 'darwin'",
     "safetensors>=0.4",

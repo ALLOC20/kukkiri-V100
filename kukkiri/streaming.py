@@ -290,10 +290,14 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
     stop_watch = threading.Event()
 
     def watchdog() -> None:
+        from kukkiri import health
+
         last, since = -1, _time.time()
+        health.start_heartbeat()
         while not stop_watch.wait(5):
             if err:
                 return
+            health.set_progress("restoring frame", nxt, len(frames))
             if nxt != last:
                 last, since = nxt, _time.time()
             elif _time.time() - since > stall_s:
@@ -305,7 +309,7 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
                     f"{source.frontier}, decoded {getattr(frames, 'decoded', '?')}, frames {len(frames)})"
                 )
                 if sys.stderr is not None:
-                    print(msg + "; thread stacks follow", file=sys.stderr, flush=True)
+                    print(msg + "; memory: " + health.sample() + "; thread stacks follow", file=sys.stderr, flush=True)
                     faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
                 err.append(StreamStalled(msg))
                 return

@@ -12,6 +12,14 @@ class SourceTruncated(FFmpegError):
         super().__init__(f"source unreadable after {at} ({decoded} of {expected} frames decoded)")
 
 
+class NotEnoughDisk(OSError):
+    pass
+
+
+class Explained(Exception):
+    pass
+
+
 class AlreadyRemasteredError(Exception):
     pass
 

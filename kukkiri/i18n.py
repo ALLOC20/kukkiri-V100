@@ -48,6 +48,16 @@ _STRINGS = {
         "60 fps 视频保持原帧率（kiyo-ltx，约慢一倍）",
         "60 fps 影片保持原影格率（kiyo-ltx，約慢一倍）",
     ),
+    "Low RAM mode (kiyo-ltx: for PCs with 32 GB of RAM or less, somewhat slower)": (
+        "저RAM 모드 (kiyo-ltx: RAM 32 GB 이하 PC용, 약간 느림)",
+        "低内存模式（kiyo-ltx：适用于内存 32 GB 或更少的电脑，稍慢）",
+        "低記憶體模式（kiyo-ltx：適用於記憶體 32 GB 或更少的電腦，稍慢）",
+    ),
+    "kiyo-ltx on GPUs under 32 GB keeps about 12 GB of the model locked in RAM. With little RAM free, that can slow the whole PC down until the restore stalls. Low RAM mode locks only what fits and leaves the rest movable: safer, but LTX runs somewhat slower. Turn it on if restores slow down or stop on this PC.": (
+        "GPU 메모리가 32 GB 미만이면 kiyo-ltx는 모델 약 12 GB를 RAM에 고정합니다. 여유 RAM이 적으면 PC 전체가 느려져 복원이 멈출 수 있습니다. 저RAM 모드는 들어가는 만큼만 고정하고 나머지는 이동 가능하게 둡니다. 더 안전하지만 LTX가 약간 느려집니다. 이 PC에서 복원이 느려지거나 멈추면 켜세요.",
+        "GPU 显存低于 32 GB 时，kiyo-ltx 会把约 12 GB 的模型锁定在内存中。可用内存不足时，整台电脑会变慢，直到复原停滞。低内存模式只锁定放得下的部分，其余可被移动：更稳妥，但 LTX 会稍慢。如果在这台电脑上复原变慢或停止，请开启。",
+        "GPU 顯示記憶體低於 32 GB 時，kiyo-ltx 會把約 12 GB 的模型鎖定在記憶體中。可用記憶體不足時，整台電腦會變慢，直到復原停滯。低記憶體模式只鎖定放得下的部分，其餘可被移動：更穩妥，但 LTX 會稍慢。如果在這台電腦上復原變慢或停止，請開啟。",
+    ),
     "Detection sensitivity": ("감지 민감도", "检测灵敏度", "偵測靈敏度"),
     "VR video": ("VR 영상", "VR 视频", "VR 影片"),
     "No (flat video)": ("아니요 (일반 영상)", "否（普通视频）", "否（一般影片）"),

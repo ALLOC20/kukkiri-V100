@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import os
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +51,24 @@ def _header(f) -> tuple[dict, dict, int]:
     return header, header.pop("__metadata__", None) or {}, 8 + n
 
 
+_PIN = []
+
+
+def _pin_budget() -> int:
+    if not _PIN:
+        from kukkiri import health
+
+        env = os.environ.get("KUKKIRI_PIN_GB")
+        avail, total = health.ram_bytes()
+        if env:
+            _PIN.append(int(float(env) * 2**30))
+        elif os.environ.get("KUKKIRI_LOW_RAM") != "1" or avail is None or total is None:
+            _PIN.append(1 << 62)
+        else:
+            _PIN.append(max(0, min(avail - 8 * 2**30, total // 2)))
+    return _PIN[0]
+
+
 class _HostPark:
 
     RESERVE = 3 * 2**29
@@ -58,16 +77,28 @@ class _HostPark:
         self.pin, self.bytes, self.reserve = True, 0, None
 
     def __call__(self, t: torch.Tensor) -> torch.Tensor:
+        from kukkiri import health
+
         if not self.pin:
+            return t
+        if health.pinned["bytes"] + t.nbytes > _pin_budget():
+            health.pinned["refused"] = ("Low RAM mode" if os.environ.get("KUKKIRI_LOW_RAM") == "1" else "KUKKIRI_PIN_GB") + \
+                ": the rest in ordinary RAM"
             return t
         try:
             if self.reserve is None:
                 self.reserve = torch.empty(self.RESERVE, dtype=torch.uint8).pin_memory()
             pinned = t.pin_memory()
             self.bytes += t.nbytes
+            from kukkiri import health
+
+            health.pinned["bytes"] += t.nbytes
             return pinned
         except RuntimeError as e:
             self.pin = False
+            from kukkiri import health
+
+            health.pinned["refused"] = "Windows refused more"
             self.release()
             try:
                 torch.zeros(1, device="cuda").add_(1)
@@ -198,6 +229,9 @@ class LtxRestorer:
         from kukkiri.weights import ltx_paths
 
         tr, vae, prompt = ltx_paths(Path(weights_dir))
+        from kukkiri import health
+
+        health.pinned.update(bytes=0, refused="")
         self.weights_dir, self.compiled, self.resident_blocks = weights_dir, compile, resident_blocks
         self.device, self.dtype = torch.device(device), torch.bfloat16
         older = torch.cuda.get_device_capability(self.device)[0] < 8
@@ -228,6 +262,7 @@ class LtxRestorer:
             _stream_blocks(self.model.velocity_model.transformer_blocks, resident_blocks, self.device)
 
     def warm(self, n_frames: int) -> None:
+        self._warming = True
         try:
             self.restore_canvas(np.zeros((n_frames, self.canvas, self.canvas, 3), np.uint8))
             failed = None
@@ -248,8 +283,10 @@ class LtxRestorer:
             torch.cuda.empty_cache()
             torch._C._host_emptyCache()
             self.__init__(self.weights_dir, str(self.device), compile=False, resident_blocks=self.resident_blocks)
+            self._warming = True
             self.restore_canvas(np.zeros((n_frames, self.canvas, self.canvas, 3), np.uint8))
         torch.cuda.synchronize()
+        self._warming = False
 
     def restore_clip(self, tr, sp, cc) -> np.ndarray:
         return self.restore_canvas(cc.crops)
@@ -268,6 +305,11 @@ class LtxRestorer:
         from ltx_pipelines.utils.samplers import _step_state
         from ltx_pipelines.utils.types import ModalitySpec
 
+        import time
+
+        from kukkiri import health
+
+        t0 = time.time()
         x = crops if isinstance(crops, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(crops))
         x = x.to(self.device).flip(-1)
         n, h, w = x.shape[:3]
@@ -307,4 +349,6 @@ class LtxRestorer:
         if self.resident_blocks is not None:
             del frames
             torch.cuda.empty_cache()
+        if not getattr(self, "_warming", False):
+            health.ltx_seconds.append(time.time() - t0)
         return out

@@ -108,6 +108,54 @@ def verify(dest: Path, version: str = VERSION) -> list[str]:
     return bad
 
 
+RETRIES = 10
+READ_TIMEOUT_S = 60
+
+
+def _fetch(url: str, part: Path, size: int, log, retries: int = RETRIES, wait_s: float = 5.0):
+    import http.client
+    import time
+    import urllib.error
+
+    h, got = hashlib.sha256(), 0
+    if part.exists() and part.stat().st_size <= size:
+        if part.stat().st_size:
+            log(f"continuing from {part.stat().st_size / 1e6:.0f} MB (checking what is there first)")
+        with open(part, "rb") as f:
+            for block in iter(lambda: f.read(1 << 24), b""):
+                h.update(block)
+                got += len(block)
+    else:
+        part.unlink(missing_ok=True)
+    failures = 0
+    while got < size:
+        req = urllib.request.Request(url, headers={"Range": f"bytes={got}-"} if got else {})
+        try:
+            with urllib.request.urlopen(req, timeout=READ_TIMEOUT_S) as r:
+                if got and r.status != 206:
+                    h, got = hashlib.sha256(), 0
+                with open(part, "ab" if got else "wb") as f:
+                    for block in iter(lambda: r.read(1 << 20), b""):
+                        f.write(block)
+                        h.update(block)
+                        got += len(block)
+                        failures = 0
+                        print(f"\rdownload: {100 * got / size:5.1f}%", end="", file=sys.stderr, flush=True)
+            if got < size:
+                raise ConnectionError("the connection closed early")
+        except (OSError, urllib.error.URLError, ConnectionError, http.client.HTTPException) as e:
+            if isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code not in (408, 429):
+                raise RuntimeError(f"the download location refused {url.rsplit('/', 1)[-1]} (HTTP {e.code})") from e
+            failures += 1
+            if failures > retries:
+                raise RuntimeError(f"the download stopped at {got / 1e9:.1f} of {size / 1e9:.1f} GB ({e}). Run it again "
+                                   "to continue from there") from e
+            log(f"\nconnection lost at {got / 1e9:.2f} of {size / 1e9:.2f} GB ({e}); continuing in {wait_s:.0f} s "
+                f"(try {failures} of {retries})")
+            time.sleep(wait_s)
+    return h, got
+
+
 def download(dest: Path, base_url: str | None = None, log=print, version: str = VERSION) -> None:
     base = (base_url or f"{BASE}/{version}").rstrip("/")
     if not base:
@@ -123,13 +171,7 @@ def download(dest: Path, base_url: str | None = None, log=print, version: str = 
         part = dest / f"{local}.part"
         part.parent.mkdir(parents=True, exist_ok=True)
         log(f"downloading {name} ({size / 1e6:.0f} MB)")
-        h, got = hashlib.sha256(), 0
-        with urllib.request.urlopen(f"{base}/{name}") as r, open(part, "wb") as f:
-            for block in iter(lambda: r.read(1 << 20), b""):
-                f.write(block)
-                h.update(block)
-                got += len(block)
-                print(f"\rdownload: {100 * got / size:5.1f}%", end="", file=sys.stderr, flush=True)
+        h, got = _fetch(f"{base}/{name}", part, size, log)
         print(file=sys.stderr)
         if got != size or h.hexdigest() != sha:
             part.unlink(missing_ok=True)

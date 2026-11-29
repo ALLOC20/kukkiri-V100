@@ -138,6 +138,7 @@ def _ltx_resident_blocks() -> int | None:
         return None
     keep = max(0, min(48, int(3 * (gb - LTX_MIN_VRAM_GB))))
     os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "2")
+    os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", "1")
     logger.info(f"kiyo-ltx low-VRAM mode ({gb:.0f} GB GPU): {keep} of 48 transformer blocks stay on the GPU, the rest "
                 "are streamed from system memory (slower)")
     return keep
@@ -181,7 +182,6 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     detector.trt = device.pick() is Device.CUDA
     restorer = VideoRestorer(restorer_weights(weights_dir), device=device.pick().value, trt_steps=True, engine_dir=weights_dir)
     restorer.graph_batch = batch
-    os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", str(batch))
     if cfg.ltx:
         from kukkiri.ltx import LtxRestorer
 
@@ -191,6 +191,7 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
         else:
             restorer.ltx = LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=_ltx_resident_blocks())
         restorer.ltx_min_size = cfg.ltx_min_size
+    os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", str(batch))
     return detector, restorer
 
 
@@ -398,6 +399,19 @@ def remaster(src: str | Path, dst: str | Path, weights_dir: str | Path, **kwargs
             shutil.rmtree(work, ignore_errors=True)
 
 
+STALE_WORK_H = 48
+
+
+def sweep_stale_work(root: Path | None = None) -> None:
+    now = time.time()
+    for d in Path(root or tempfile.gettempdir()).glob("kukkiri_*"):
+        try:
+            if d.is_dir() and now - d.stat().st_mtime > STALE_WORK_H * 3600:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def _remaster_once(
     src: str | Path,
     dst: str | Path,
@@ -455,6 +469,10 @@ def _remaster_once(
     if cfg.full_frame:
         detector, restorer, ltx = None, None, _load_full_frame(weights_dir)
     else:
+        from kukkiri import health
+
+        health.start_heartbeat()
+        health.set_progress("loading models")
         detector, restorer = _load_models(weights_dir, cfg, threshold, batch)
     logger.info(
         f"remaster {src.name}: {n_frames} frames @ {fps:.3f} fps, {height}p, thr {threshold}, batch {batch}"
@@ -560,7 +578,10 @@ def _remaster_once(
             span[:] = STAGED_SPANS["remaster"]
             t_pass, last_event, first_done = [time.time()], [0.0], [None]
 
+            from kukkiri import health
+
             def pass_progress(stage, k, n):
+                health.set_progress(f"{stage} pass", k, n)
                 now = time.time()
                 if stage == "ltx" and k == 1:
                     first_done[0] = now
@@ -586,6 +607,7 @@ def _remaster_once(
             staged.release_gpu()
             if progress:
                 progress(ProgressEvent(STAGED_SPANS["ltx"][0], "preparing", 0, n_frames))
+            health.set_progress("loading LTX and warming it up (the first run compiles)")
             ltx = restorer.make_ltx()
             ltx.warm(CLIP)
             t_pass[0] = time.time()
@@ -601,6 +623,7 @@ def _remaster_once(
             restorer.ltx = staged.ReplayLtx(results)
             if progress:
                 progress(ProgressEvent(STAGED_SPANS["remaster"][0], "preparing", 0, n_frames))
+            health.set_progress("loading kiyo's GPU engines (the first run builds them)")
             restorer.warm(CANVAS_SIZE)
             source = JobSource(len(frames), maxsize=256)
 
@@ -613,8 +636,10 @@ def _remaster_once(
 
             producer = threading.Thread(target=replay, daemon=True)
         else:
+            health.set_progress("loading kiyo's GPU engines (the first run builds them)")
             restorer.warm(CANVAS_SIZE)
             if getattr(restorer, "ltx", None) is not None:
+                health.set_progress("warming LTX up (the first run compiles)")
                 restorer.ltx.warm(CLIP)
             source = JobSource(len(frames), maxsize=256)
             producer = threading.Thread(
@@ -638,6 +663,7 @@ def _remaster_once(
         writer.abort()
         why = mux.failure()
         mux.kill()
+        shutil.rmtree(work, ignore_errors=True)
         if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceTruncated):
             raise RuntimeError(why) from e
         raise

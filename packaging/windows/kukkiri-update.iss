@@ -36,7 +36,7 @@ var
   Locator, Service, Procs: Variant;
   Path: String;
 begin
-  Result := False;
+  Result := True;  { if Windows cannot be asked, assume it is running: never swap files under a running restore }
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\CIMV2');
@@ -45,7 +45,7 @@ begin
     Procs := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE ExecutablePath LIKE ''' + Path + '\\python%''');
     Result := Procs.Count > 0;
   except
-    Result := False;
+    Result := True;
   end;
 end;
 
@@ -55,7 +55,7 @@ begin
   if not FileExists(ExpandConstant('{app}\python.exe')) then
     Result := 'kukkiri is not installed in ' + ExpandConstant('{app}') + '. Install kukkiri with the full installer first.'
   else if KukkiriRunning() then
-    Result := 'kukkiri is running. Close it (stopping any restore) and run the update again.';
+    Result := 'kukkiri is running (or Windows could not tell). Close it, stopping any restore, and run the update again.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -66,6 +66,8 @@ begin
     Pkg := ExpandConstant('{app}\Lib\site-packages\kukkiri');
     NewPkg := Pkg + '.new';
     OldPkg := Pkg + '.old';
+    if KukkiriRunning() then  { started while the update was unpacking }
+      RaiseException('kukkiri was started during the update; nothing was changed. Close it and run the update again.');
     if not RenameFile(Pkg, OldPkg) then
       RaiseException('Could not move the installed kukkiri aside; nothing was changed.');
     if not RenameFile(NewPkg, Pkg) then begin

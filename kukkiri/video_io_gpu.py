@@ -291,7 +291,8 @@ class SharedFrameStore:
                 torch.cuda.current_stream().synchronize()
                 with self._cv:
                     for t in batch:
-                        self._buf[self._head] = t
+                        if self._head >= self._low:
+                            self._buf[self._head] = t
                         self._head += 1
                     self.decoded = self._head
                     self._cv.notify_all()

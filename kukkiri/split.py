@@ -213,6 +213,7 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
     import sys
     import threading
 
+    from kukkiri import health
     from kukkiri.errors import SourceTruncated
     from kukkiri.remaster import RemasterConfig, _remaster_once
 
@@ -226,7 +227,9 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
 
         def progress(ev, i=i):
             if ev.stage == "remaster":
-                print(json.dumps({"part": i, "done": ev.frames_done}), flush=True)
+                health.write_json({"part": i, "done": ev.frames_done})
+
+        health.forward = lambda line, i=i: health.write_json({"part": i, "health": f"part {i + 1} of {len(meta['parts'])}: {line}"})
 
         a, b = meta["parts"][i]
         try:
@@ -241,7 +244,19 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
             sys.exit(TRUNCATED_EXIT)
         _fsync(out)
         _write_json(job / f"part{i:03d}.json", r.to_dict())
-        print(json.dumps({"part": i, "finished": True}), flush=True)
+        health.write_json({"part": i, "finished": True})
+        _release_between_parts()
+
+
+def _release_between_parts() -> None:
+    import gc
+
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
 
 
 def _short_end_ok(got: int, want: int, i: int, meta: dict) -> bool:
@@ -440,6 +455,9 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                         continue
                     if not isinstance(msg, dict) or "part" not in msg:
                         continue
+                    if "health" in msg:
+                        print(f"\n{name}: {msg['health']}", file=sys.stderr, flush=True)
+                        continue
                     started.set()
                     if msg.get("finished"):
                         done[msg["part"]] = n_out(*bounds[msg["part"]])
@@ -450,6 +468,9 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             if p.returncode == TRUNCATED_EXIT:
                 truncated.append(g)
             if p.returncode != 0:
+                tail = log_path.read_text(errors="replace").splitlines()[-300:]
+                print(f"\n--- end of {log_path.name} ({name}) ---\n" + "\n".join(tail) + f"\n--- end of {log_path.name} ---",
+                      file=sys.stderr, flush=True)
                 fail(f"{name} failed (exit {p.returncode}): {log_path.read_text(errors='replace')[-1500:]}")
         except BaseException as e:
             fail(f"{name}: {e!r}")
@@ -471,14 +492,19 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
 
     mux, written, results, first, mux_size = None, 0, [], None, None
 
+    start = [None]
+
     def report() -> None:
         if progress:
             nonlocal first
             got = sum(done.values()) + sum(v for k, v in progress_parts.items() if k not in done)
-            first = first or (time.time(), got)
-            rate = (got - first[1]) / max(time.time() - first[0], 1e-3)
+            start[0] = got if start[0] is None else start[0]
+            if first is None and got > start[0]:
+                first = (time.time(), got)
+            rate = (got - first[1]) / max(time.time() - first[0], 1e-3) if first and got - first[1] >= 32 else 0
             eta = (total_out - got) / rate if rate > 0 else None
-            progress(ProgressEvent(min(99.0, 100.0 * got / max(total_out, 1)), "remaster", got, total_out, eta))
+            stage = "remaster" if first else "preparing"
+            progress(ProgressEvent(min(99.0, 100.0 * got / max(total_out, 1)), stage, got, total_out, eta))
 
     try:
         for i in range(len(bounds)):

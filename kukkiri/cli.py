@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 
 from kukkiri.device import Device, env_problem, pick
-from kukkiri.errors import FFmpegError
+from kukkiri.errors import Explained, FFmpegError, NotEnoughDisk
 from kukkiri.tools import tool
 from kukkiri.weights import MODELS
 
@@ -57,6 +57,111 @@ def _windows_nvidia_adapters() -> list[tuple[str, float]] | None:
             digits = (r.get("DriverVersion") or "").replace(".", "")[-5:]
             found.append((r["Name"], int(digits) / 100 if digits.isdigit() else 0.0))
     return found
+
+
+def _setup_line(model: str, ltx: bool) -> str:
+    import platform
+
+    import torch
+
+    from kukkiri import __version__
+
+    parts = [f"kukkiri {__version__}", model, platform.platform(), f"Python {platform.python_version()}",
+             "app install" if (Path(sys.prefix) / "kukkiri.cmd").exists() else
+             "Docker" if Path("/.dockerenv").exists() else "own Python install",
+             f"torch {torch.__version__}"]
+    parts.append(_package_versions())
+    if pick() is Device.CUDA:
+        for i in range(torch.cuda.device_count()):
+            p = torch.cuda.get_device_properties(i)
+            parts.append(f"GPU {i} {p.name} {p.total_memory / 2**30:.1f} GB (sm{p.major}{p.minor})")
+        driver = _nvidia_driver()
+        if driver:
+            parts.append(f"driver {driver}")
+    ram = _ram_gb()
+    if ram:
+        parts.append(f"{ram:.0f} GB RAM")
+    if ltx and pick() is Device.CUDA:
+        from kukkiri.remaster import _ltx_resident_blocks, _ltx_staged
+
+        if _ltx_staged():
+            parts.append("kiyo-ltx in passes (detect, LTX, then kiyo)")
+        else:
+            keep = _ltx_resident_blocks()
+            parts.append("kiyo-ltx in one pass, " + ("the whole model on the GPU" if keep is None else
+                                                     f"{keep} of 48 model blocks on the GPU, the rest streamed from RAM"))
+    knobs = [f"{k}={v}" for k, v in sorted(os.environ.items()) if k.startswith("KUKKIRI_") and k != "KUKKIRI_COORDINATOR_PID"]
+    if knobs:
+        parts.append("settings " + " ".join(knobs))
+    return "setup: " + ", ".join(parts)
+
+
+def _package_versions() -> str:
+    import json
+    from importlib import metadata
+
+    out = []
+    for name in ("tensorrt", "tensorrt-cu13", "tensorrt-cu12", "torch-tensorrt", "torchvision", "triton", "triton-windows",
+                 "ltx-core", "ltx-pipelines", "transformers", "PyNvVideoCodec", "av", "numpy", "rfdetr"):
+        try:
+            v = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            continue
+        try:
+            url = json.loads(metadata.distribution(name).read_text("direct_url.json") or "{}").get("url", "")
+            commit = next((p for p in url.replace(".zip", "/").replace("#", "/").split("/") if len(p) == 40), "")
+            v += f"@{commit[:8]}" if commit else ""
+        except (OSError, ValueError):
+            pass
+        out.append(f"{name} {v}")
+    return "packages " + " ".join(out)
+
+
+def _input_line(src: Path, dst: Path) -> str:
+    import shutil
+
+    from kukkiri.video_io import probe
+
+    try:
+        i = probe(src)
+        parts = [f"{i['width']}x{i['height']}", f"{i['fps']:.3f} fps", f"{i['video_duration']:.0f} s",
+                 f"{i['nb_frames']} frames", f"{i['bit_rate'] / 1e6:.1f} Mbps", f"{src.stat().st_size / 2**30:.2f} GB"]
+        parts += [f"pixel shape {i['sar'][0]}:{i['sar'][1]}"] if i["sar"] else []
+        parts += [f"rotated {i['rotation']:g}"] if i["rotation"] else []
+    except Exception as e:
+        parts = [f"not readable here: {str(e)[:150]}"]
+    for name, where in (("temp", Path(tempfile.gettempdir())), ("output", dst.parent)):
+        try:
+            parts.append(f"{shutil.disk_usage(where).free / 2**30:.0f} GB free on the {name} drive")
+        except OSError:
+            pass
+    return f"input: {src.suffix.lower() or 'no extension'} file, " + ", ".join(parts)
+
+
+def _nvidia_driver() -> str | None:
+    import ctypes
+
+    try:
+        nvml = ctypes.WinDLL("nvml.dll") if sys.platform == "win32" else ctypes.CDLL("libnvidia-ml.so.1")
+        if nvml.nvmlInit_v2() != 0:
+            return None
+        buf = ctypes.create_string_buffer(96)
+        ok = nvml.nvmlSystemGetDriverVersion(buf, 96) == 0
+        nvml.nvmlShutdown()
+        return buf.value.decode() if ok else None
+    except (OSError, AttributeError):
+        return None
+
+
+def _ram_gb() -> float | None:
+    if sys.platform == "win32":
+        from kukkiri.remaster import _windows_ram_gb
+
+        return _windows_ram_gb()
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    except (ValueError, OSError, AttributeError):
+        return None
 
 
 def _gpu_problem() -> str | None:
@@ -116,6 +221,12 @@ def _restore(args) -> int:
     if args.full_frame and (not is_ltx(version) or getattr(args, "vr", None)):
         print("error: --full-frame needs --model kiyo-ltx-v1, and does not work with --vr", file=sys.stderr)
         return 1
+    if getattr(args, "low_ram", False):
+        os.environ["KUKKIRI_LOW_RAM"] = "1"
+    print(_setup_line(args.model, is_ltx(version)), file=sys.stderr)
+    from kukkiri.remaster import sweep_stale_work
+
+    sweep_stale_work()
     weights = Path(args.weights) if args.weights else default_dir(version)
     if missing(weights, version):
         print(f"downloading the {args.model} model weights into {weights}", file=sys.stderr)
@@ -139,13 +250,20 @@ def _restore(args) -> int:
     if not videos:
         print("error: no videos found", file=sys.stderr)
         return 1
+    from kukkiri import health
+
+    health.hide_names(v.stem for v in videos)
+    health.hide_names({str(v.parent.resolve()) for v in videos} | ({str(Path(args.output).resolve())} if args.output else set()),
+                      "folder")
     if len(args.input) == 1 and len(videos) == 1 and not Path(args.input[0]).is_dir():
         src = videos[0]
         dst = Path(args.output) if args.output else src.with_name(f"{src.stem}{_tag(args)}.mp4")
         try:
             return (_add_mosaic_one if args.cmd == "add-mosaic" else _restore_one)(src, dst, args)
-        except (FFmpegError, MemoryError) as e:
-            print(f"failed: {src}: {e or 'out of memory'}", file=sys.stderr)
+        except (FFmpegError, MemoryError, NotEnoughDisk, Explained) as e:
+            from kukkiri.health import log_hint
+
+            print(f"failed: {src}: {e or 'out of memory'}{log_hint()}", file=sys.stderr)
             return 1
     outdir = Path(args.output) if args.output else None
     if outdir:
@@ -163,7 +281,7 @@ def _restore(args) -> int:
             one = _add_mosaic_one if args.cmd == "add-mosaic" else _restore_one
             results[src] = "restored" if one(src, dst, args) == 0 else "declined"
         except Exception as e:
-            print(f"\nfailed: {src}: {e!r}", file=sys.stderr)
+            print(f"\nfailed: {src}: {e if isinstance(e, (MemoryError, NotEnoughDisk, Explained)) else repr(e)}", file=sys.stderr)
             results[src] = "failed"
     counts = {k: sum(v == k for v in results.values()) for k in ("restored", "declined", "failed")}
     if args.cmd == "add-mosaic":
@@ -224,7 +342,7 @@ def _restore_one(src: Path, dst: Path, args) -> int:
         from kukkiri.weights import detector_size, version_of
 
         scan = scan_keyframes(src, detector_checkpoint(weights), ffmpeg=args.ffmpeg, size=detector_size(version_of(args.model)))
-        print(f"check: mosaic on {scan.mosaic_frac:.1%} of keyframes, bare genitals on {scan.genital_frac:.1%}"
+        print(f"check: mosaic on {scan.mosaic_frac:.1%} of keyframes, uncensored on {scan.genital_frac:.1%}"
               f" ({scan.keyframes} keyframes, {scan.seconds:.0f} s)", file=sys.stderr)
         if not scan.restorable:
             err = scan.error(scan.reason)
@@ -238,6 +356,9 @@ def _restore_one(src: Path, dst: Path, args) -> int:
 def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original: Path | None = None,
                   section: tuple | None = None) -> int:
     import time
+
+    print(_input_line(Path(original or src), Path(dst)) + (f", section {section[0]:g} s + {section[1] or 'to the end'}"
+                                                          if section else ""), file=sys.stderr)
 
     first = {}
 
@@ -283,6 +404,10 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
         if _out_of_ram(e):
             raise MemoryError("kukkiri ran out of system memory (RAM and page file). Close other programs, enlarge the "
                               "page file, or use kiyo-v4") from e
+        why = _explain(e)
+        if why:
+            print("\n" + "".join(traceback.format_exception(e))[-4000:], file=sys.stderr)
+            raise Explained(why) from e
         raise
     print(f"\ndone: {r.output} ({r.frames_touched} of {r.frames} frames restored, {r.total_s:.0f} s)", file=sys.stderr)
     if not r.frames_touched:
@@ -329,6 +454,29 @@ def _parse_gpus(spec: str) -> list[int]:
     if not gpus or any(not 0 <= g < n for g in gpus):
         raise SystemExit(f"error: --gpus {spec}: this machine has " + ("GPU 0" if n == 1 else f"GPUs 0 to {n - 1}"))
     return gpus
+
+
+WINDOWS_CRASH = 3221225477
+_SEND_LOG = "If it keeps happening, please send the log (Save log in the app)."
+
+
+def _explain(e: BaseException) -> str | None:
+    import torch
+
+    text = f"{type(e).__name__}: {e}"
+    if isinstance(e, torch.OutOfMemoryError) or "OutOfMemoryError" in text or "CUDA out of memory" in text:
+        return ("the GPU ran out of memory. Close other programs that use the GPU (games, video players, browsers "
+                "playing video), turn on 'Limit to 1080p' for 4K videos, or restore a shorter section. " + _SEND_LOG)
+    low_ram = ""
+    if "StreamStalled" in text or "restore stalled" in text:
+        stall = float(os.environ.get("KUKKIRI_STALL_S", "900"))
+        when = f"{stall / 60:g} minutes" if stall >= 60 else f"{stall:g} seconds"
+        return (f"the restore stopped making progress for {when}. This usually means the GPU or system memory is "
+                "full and the computer is swapping. Close other programs and start it again." + low_ram + " " + _SEND_LOG)
+    if f"exit {WINDOWS_CRASH}" in text:
+        return ("the restore crashed (Windows error 0xC0000005), usually because system memory ran out. Close other "
+                "programs and start it again." + low_ram + " " + _SEND_LOG)
+    return None
 
 
 def _out_of_ram(e: BaseException) -> bool:
@@ -467,6 +615,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--duration", help="restore only this long (seconds, mm:ss or hh:mm:ss)")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
+    r.add_argument("--low-ram", action="store_true", help=argparse.SUPPRESS)
     r.add_argument("--keep-fps", action="store_true", help="kiyo-ltx: keep sources above 30 fps at their full frame "
                    "rate (about twice as slow; by default they are restored at 30 fps)")
     r.add_argument("--full-frame", action="store_true", help="kiyo-ltx: redraw the whole picture instead of finding the "
@@ -487,7 +636,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--restart", action="store_true", help="with --gpus: start over instead of resuming an "
                    "unfinished split restore")
     r.add_argument("-v", "--verbose", action="store_true")
-    m = sub.add_parser("add-mosaic", help="add mosaics: a block mosaic where a censored release would have one")
+    m = sub.add_parser("add-mosaic", help="add mosaics: a block mosaic over the areas that are normally censored")
     m.add_argument("input", nargs="+", help="video files and/or folders (searched recursively)")
     m.add_argument("-o", "--output", help="output mp4 for one input file, else an output folder "
                    "(default: <name>.kukkiri-mosaic.mp4 next to each input)")
@@ -534,6 +683,16 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(1)
     if args.cmd == "check":
         sys.exit(_check(args))
+    import faulthandler
+
+    if args.cmd in ("restore", "add-mosaic"):
+        from kukkiri import health
+
+        health.start_log_file(" ".join(sys.argv[1:])[:300])
+    try:
+        faulthandler.enable()
+    except (AttributeError, ValueError, OSError):
+        pass
     if args.cmd == "_parts":
         from kukkiri.split import run_parts
 
@@ -548,6 +707,9 @@ def main(argv: list[str] | None = None) -> None:
             rc = 1
         sys.stdout.flush()
         sys.stderr.flush()
+        from kukkiri.health import end_log
+
+        end_log()
         os._exit(rc)
     if args.cmd == "download-weights":
         from kukkiri.weights import default_dir, download, version_of
@@ -578,9 +740,19 @@ def main(argv: list[str] | None = None) -> None:
 
         if isinstance(e, JobBusy):
             print(f"error: {e}", file=sys.stderr, flush=True)
+            from kukkiri.health import end_log
+
+            end_log()
             os._exit(BUSY_EXIT)
         traceback.print_exc()
+        from kukkiri.health import log_hint
+
+        if log_hint():
+            print(log_hint().strip(), file=sys.stderr)
         sys.stdout.flush()
         sys.stderr.flush()
+        from kukkiri.health import end_log
+
+        end_log()
         os._exit(130 if isinstance(e, KeyboardInterrupt) else 1)
     sys.exit(rc)

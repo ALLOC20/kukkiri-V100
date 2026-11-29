@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from kukkiri.basicvsrpp_net import BasicVSRPlusPlusNet
-from kukkiri.trt_primary import STEP_BATCHES, TrtPrimary
 from kukkiri.geometry import CLIP
+from kukkiri.trt_primary import STEP_BATCHES, TrtPrimary
+
+
+def step_batches() -> tuple[int, ...]:
+    cap = max(1, int(os.environ.get("KUKKIRI_PRIMARY_BATCH", "8")))
+    return tuple(b for b in STEP_BATCHES if b <= cap) or (1,)
 
 
 def load_state(weights: Path) -> dict:
@@ -68,9 +74,9 @@ class VideoRestorer:
         self.engine_dir = Path(engine_dir) / "primary_steps" if engine_dir is not None else None
         self._primaries: dict = {}
 
-    def warm(self, S: int, batches=STEP_BATCHES) -> None:
+    def warm(self, S: int, batches=None) -> None:
         if self.trt_steps:
-            for B in batches:
+            for B in batches or step_batches():
                 self._primary(B, S)
 
     def _primary(self, B: int, S: int):
@@ -120,7 +126,7 @@ class VideoRestorer:
         for T, idx in by_len.items():
             if self.trt_steps:
                 group = [clips[i] for i in idx]
-                B = next(b for b in STEP_BATCHES if b >= len(group))
+                B = next(b for b in step_batches() if b >= len(group))
                 group = group + [group[0]] * (B - len(group))
                 x = self._prep(group)
                 y = self._primary(len(group), x.shape[-1]).forward(x)

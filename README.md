@@ -6,8 +6,10 @@ Restore mosaic-censored video. kukkiri finds the pixelated areas in every frame,
 rebuilds what is under them, then writes the result back into the original video with its sound. It streams the
 video, so a two-hour film needs no more memory than a two-minute clip.
 
-It also works the other way: [`kukkiri add-mosaic`](#add-mosaics) censors a video with a block mosaic, the way a
-censored release would.
+It also works the other way: [`kukkiri add-mosaic`](#add-mosaics) adds a block mosaic over the areas that are
+normally censored.
+
+> **kukkiri is in beta.** Please expect some issues and regular updates, especially on GPUs with less memory and PCs with less RAM.
 
 [![original, mosaic and kukkiri side by side](docs/media/strawberry.webp)](docs/media/strawberry.mp4)
 
@@ -26,6 +28,11 @@ censored release would.
 Download the installer, [kukkiri-setup.exe](https://huggingface.co/treehog/kukkiri/resolve/main/windows/kukkiri-setup.exe)
 (about 3 GB), and follow the [Windows guide](docs/windows.md), which walks through installing and using the app with
 screenshots.
+
+On Windows, use the installer rather than pip: a working pip setup needs NVIDIA's package index
+(`--extra-index-url https://pypi.nvidia.com`), PyTorch's CUDA 13 builds, ffmpeg on the `PATH` and the CUDA 12 runtime
+next to PyNvVideoCodec, all of which the installer brings with it. A plain `pip install` can pick a CPU-only PyTorch
+or versions that do not work together.
 
 ### Linux
 
@@ -127,8 +134,8 @@ twice the output's size on the output's disk.
 kukkiri add-mosaic input.mp4
 ```
 
-Adds a block mosaic (blocks of about a 36th of the frame height, on a grid fixed to the frame) where a censored
-release would have one, written next to the input as `<name>.kukkiri-mosaic.mp4` (or to `-o`). `--block` sets the
+Adds a block mosaic (blocks of about a 36th of the frame height, on a grid fixed to the frame) over the areas
+that are normally censored, written next to the input as `<name>.kukkiri-mosaic.mp4` (or to `-o`). `--block` sets the
 block size in pixels; `--sensitivity high` misses fewer. It needs only the kiyo-v4 weights. It is best effort: a frame
 the detector misses for longer than a few frames stays uncensored, so check the result before relying on it.
 
@@ -146,8 +153,10 @@ How kukkiri works: [docs/how-it-works.md](docs/how-it-works.md).
 ## Help
 
 Questions and results: [Discussions](https://github.com/treehog2/kukkiri/discussions). Bugs:
-[Issues](https://github.com/treehog2/kukkiri/issues); please include your GPU, the model, and the log (the app's
-**Save log**, or the command's output).
+[Issues](https://github.com/treehog2/kukkiri/issues); please include the log (the app's **Save log**, or the run's log
+file). Every run keeps one in `%LOCALAPPDATA%\kukkiri\logs` (Windows) or `~/.cache/kukkiri/logs` (the last 30). It lists
+your GPU, RAM and versions. kukkiri replaces your user folder, video names and their folders in it, but please read
+the log before posting it and remove anything you would rather keep private.
 
 ## License
 
