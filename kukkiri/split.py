@@ -8,6 +8,8 @@ from pathlib import Path
 SEARCH_S = (30.0, 120.0)
 
 
+ETA_WINDOW_S = 600
+
 def find_cut(src: Path, target: int, fps: float, n_frames: int, cut_tv: float, stride: int = 1,
              scale_to: tuple[int, int] | None = None) -> int | None:
     for s in SEARCH_S:
@@ -493,6 +495,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     mux, written, results, first, mux_size = None, 0, [], None, None
 
     start = [None]
+    recent: list[tuple[float, int]] = []
 
     def report() -> None:
         if progress:
@@ -501,7 +504,15 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             start[0] = got if start[0] is None else start[0]
             if first is None and got > start[0]:
                 first = (time.time(), got)
-            rate = (got - first[1]) / max(time.time() - first[0], 1e-3) if first and got - first[1] >= 32 else 0
+            now = time.time()
+            rate = (got - first[1]) / max(now - first[0], 1e-3) if first and got - first[1] >= 32 else 0
+            if recent and got < recent[-1][1]:
+                recent.clear()
+            recent.append((now, got))
+            while now - recent[0][0] > ETA_WINDOW_S:
+                recent.pop(0)
+            if rate > 0 and now - recent[0][0] >= 60 and got > recent[0][1]:
+                rate = min(rate, (got - recent[0][1]) / (now - recent[0][0]))
             eta = (total_out - got) / rate if rate > 0 else None
             stage = "remaster" if first else "preparing"
             progress(ProgressEvent(min(99.0, 100.0 * got / max(total_out, 1)), stage, got, total_out, eta))

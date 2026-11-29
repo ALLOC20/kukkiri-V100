@@ -9,7 +9,7 @@ video, so a two-hour film needs no more memory than a two-minute clip.
 It also works the other way: [`kukkiri add-mosaic`](#add-mosaics) adds a block mosaic over the areas that are
 normally censored.
 
-> **kukkiri is in beta.** Please expect some issues and regular updates, especially on GPUs with less memory and PCs with less RAM.
+> **kukkiri is in beta.** Please expect some issues and regular updates.
 
 [![original, mosaic and kukkiri side by side](docs/media/strawberry.webp)](docs/media/strawberry.mp4)
 
@@ -84,7 +84,7 @@ nodes (they run an installed kukkiri), plus a core-nodes workflow for the kiyo-l
 |---|---|---|
 | Best for | speed | the clearest detail on larger mosaics |
 | GPU memory | any supported GPU | 8 GB or more (slower below 32 GB) |
-| First-use download | about 240 MB | about 15 GB |
+| First-use download | about 450 MB | about 15 GB |
 | Speed on a high-end GPU | a 2-minute 720p film in about 20 seconds | a 10-second 1080p clip in about 45 seconds, including loading the model |
 
 Smaller GPUs are slower. The weights are downloaded on first use ([where they go](docs/weights.md)), and the first run

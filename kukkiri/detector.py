@@ -25,6 +25,7 @@ class RFDETRSize(str, Enum):
 
 
 logger = logging.getLogger(__name__)
+logging.getLogger("rf-detr").addFilter(lambda r: "not optimized for inference" not in r.getMessage())
 
 MPS_BATCH = 8
 
@@ -89,6 +90,18 @@ def _checkpoint_resolution(weights: str | Path) -> int | None:
     args = torch.load(str(weights), map_location="cpu", weights_only=False).get("args") or {}
     res = (args if isinstance(args, dict) else vars(args)).get("resolution")
     return int(res) if res else None
+
+
+def _model_input(frames: list, dev, res: int):
+    import torch
+    import torch.nn.functional as F
+
+    out = []
+    for f in frames:
+        t = (f if isinstance(f, torch.Tensor) else torch.from_numpy(f)).to(dev, non_blocking=True)
+        t = t.flip(-1).permute(2, 0, 1).unsqueeze(0).float().div_(255.0)
+        out.append(F.interpolate(t, size=(res, res), mode="bilinear", align_corners=False, antialias=False))
+    return torch.cat(out)
 
 
 class CensorDetector:
@@ -182,15 +195,8 @@ class CensorDetector:
         with torch.no_grad():
             for i in range(0, len(frames_bgr), B):
                 fr = frames_bgr[i : i + B]
-                x = torch.stack(
-                    [
-                        (f if isinstance(f, torch.Tensor) else torch.from_numpy(f)).to("cuda", non_blocking=True)
-                        for f in fr
-                    ]
-                )
-                H, W = x.shape[1:3]
-                x = x.flip(-1).permute(0, 3, 1, 2).float().div_(255.0)
-                x = F.interpolate(x, size=(res, res), mode="bilinear", align_corners=False, antialias=False)
+                H, W = fr[0].shape[:2]
+                x = _model_input(fr, "cuda", res)
                 x = (x - self._trt_mean) / self._trt_std
                 bufs["input"][: x.shape[0]].copy_(x)
                 self._trt_ctx.execute_async_v3(torch.cuda.current_stream().cuda_stream)
@@ -262,12 +268,8 @@ class CensorDetector:
         with torch.no_grad():
             for i in range(0, len(frames_bgr), batch_size):
                 fr = frames_bgr[i : i + batch_size]
-                x = torch.stack(
-                    [(f if isinstance(f, torch.Tensor) else torch.from_numpy(f)).to(dev, non_blocking=True) for f in fr]
-                )
-                H, W = x.shape[1:3]
-                x = x.flip(-1).permute(0, 3, 1, 2).float().div_(255.0)
-                x = F.interpolate(x, size=(res, res), mode="bilinear", align_corners=False, antialias=False)
+                H, W = fr[0].shape[:2]
+                x = _model_input(fr, dev, res)
                 x = (x - mean) / std
                 with torch.autocast(dev.type, dtype=torch.float16, enabled=dev.type == "cuda"):
                     pred = net(x)

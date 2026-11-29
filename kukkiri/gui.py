@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
 MAC = sys.platform == "darwin"
 MODELS = [m for m in ALL_MODELS if not (MAC and is_ltx(version_of(m)))]
 
-_PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, ([\d.]+) min left)?(?:, (\d+) fps)?")
+_PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, ([\d.]+) min left(?: in this pass)?)?(?:, (\d+) fps)?")
 _LOG_NOISE_RE = re.compile(
     r"INVALID INDEX|Unable to load package|^nanobind:|^- (leaked|\.\.\. skipped)"
     r"|rf-detr - (Using a different number of positional encodings|Using patch size|Checkpoint has \d+ classes)"
@@ -654,6 +654,8 @@ class MainWindow(QMainWindow):
         from datetime import datetime
 
         if line == getattr(self, "_full_last", None):
+            if _PROGRESS_RE.match(line):
+                return
             self._full_rep = getattr(self, "_full_rep", 1) + 1
             return
         if getattr(self, "_full_rep", 1) > 1:
@@ -835,7 +837,7 @@ class MainWindow(QMainWindow):
         weights = Path(self.weights.text())
         if missing(weights, self._version()):
             msg = tr("kukkiri needs the {model} model weights (about {size}). Download them now into\n{weights}?",
-                     model=self.model.currentData(), weights=weights, size=download_size(self._version()))
+                     model=self.model.currentData(), weights=weights, size=download_size(self._version(), weights))
             if QMessageBox.question(self, "kukkiri", msg) != QMessageBox.StandardButton.Yes:
                 return
         for i, j in enumerate(self.jobs):
@@ -926,7 +928,8 @@ class MainWindow(QMainWindow):
                 label = {"remaster": "Restoring", "remux": "Finishing", "preparing": "Preparing",
                          "download": "Downloading weights", "detect": "Finding mosaics",
                          "ltx": "Restoring with LTX"}.get(stage, stage)
-                self._set(self.current, label, pct, tr("{n} min", n=f"{float(eta):.1f}") if eta else "",
+                left = "{n} min (this pass)" if "in this pass" in line else "{n} min"
+                self._set(self.current, label, pct, tr(left, n=f"{float(eta):.1f}") if eta else "",
                           f"{fps} fps" if fps else "")
                 continue
             if line.startswith("done:"):

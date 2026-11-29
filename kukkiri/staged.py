@@ -80,6 +80,7 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
                    for _, tr, sp, _ in [job] if routes_to_ltx(tr, sp, min_size, frames.hw[0])),
                   key=lambda j: (j[0], j[1]))
     out, k, head = {}, 0, 0
+    clip_frames, done_frames = sum(len(j[3]) for j in jobs), [0]
     work.mkdir(parents=True, exist_ok=True)
     check_disk(work, len(jobs))
     pool, saving, sizes = ThreadPoolExecutor(2), [], []
@@ -99,8 +100,9 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
                 saved(saving.pop(0))
             out[(tr.track_id, sp[0])] = p
             k += 1
+            done_frames[0] += len(sp)
             if progress:
-                progress(k, len(jobs))
+                progress(k, len(jobs), done_frames[0], clip_frames)
         low = min(jobs[k][0], head) if k < len(jobs) else head
         for i in range(released[0], low):
             frames.release(i)

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.0
+
+### Fixes
+
+- New detector for restoration: finds more faint or partial mosaics
+- The time left is closer to the real time on long videos and in kiyo-ltx's passes on smaller GPUs
+- Less GPU memory in the detection step, which filled 8 GB cards
+
+### Improvements
+
+- Log files: the RAM line works on Windows, no folder paths in the settings, no repeated progress lines, and no warning about the detector "not optimized for inference"
+- The Windows guide and the download sizes are up to date
+
 ## 0.11.0
 
 ### Fixes

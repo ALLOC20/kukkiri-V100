@@ -8,7 +8,7 @@ install anything else apart from an up-to-date NVIDIA driver.
 - Windows 10 or 11, 64-bit
 - An NVIDIA GTX 16-series / RTX 20-series or newer GPU, with driver 580 or newer
   ([nvidia.com/drivers](https://www.nvidia.com/drivers))
-- About 6 GB of free disk space, plus room for the restored videos
+- About 6 GB of free disk space for kukkiri and kiyo-v4, or about 20 GB with kiyo-ltx, plus room for the restored videos
 - For kiyo-ltx on a GPU with less than 32 GB of memory: 32 GB of RAM recommended (16 GB can work, slowly, with other programs closed)
 
 ## Install
@@ -75,23 +75,27 @@ will restore. A row can be changed until it starts.
 - **Model:** which kiyo model restores. The app starts on `kiyo-ltx-v1` (the clearest detail; about 15 GB, downloaded
   the first time it is used) on an NVIDIA GPU with 8 GB or more, and on `kiyo-v4` otherwise or when VR video is turned
   on. `kiyo-v4` is much faster and runs on any supported GPU; an older one (`kiyo-v3`) is there for comparison.
-- **Weights folder:** where the models are kept, by default `%LOCALAPPDATA%\kukkiri\weights\<version>`. Change it
+- **Weights folder:** where the models are kept, by default the `models` folder inside the install folder. Change it
   only if you keep the models somewhere else.
 - **Output folder:** where restored videos go. Empty means next to each original.
 - **Detection sensitivity:** **High** also finds faint or small mosaics, but may touch things that are not mosaics;
   **Low** makes fewer false detections but may miss some. **Normal** suits most videos.
 - **Limit to 1080p:** restores 4K and other large videos at 1080p, which is much faster and gives smaller files.
+- **VR video:** for side-by-side 180° VR videos (experimental).
+- **Video format:** H.264 plays everywhere; HEVC is about a third smaller at the same quality.
 - **Restore even if a video looks uncensored:** skips the check described under Restore, for a video it skipped by
   mistake.
+- **Keep 60 fps videos at their full frame rate:** kiyo-ltx restores videos above 30 fps at 30 fps by default, which
+  halves the work; this keeps the full rate, at about twice the time.
 
 
 ## Restore
 
 Click **Start**.
 
-The very first time, kukkiri downloads its models (about 240 MB; it asks first) and then prepares them for your
-GPU. This preparation takes 10 to 20 minutes, during which the first video stays at **Starting** with no progress.
-It happens once; every later run starts within seconds.
+The very first time with a model, kukkiri downloads it (about 15 GB for kiyo-ltx, 450 MB for kiyo-v4; it asks
+first) and then prepares it for your GPU, during which the first video stays at **Starting** with no progress. This
+happens once; later runs start much sooner. A dropped download continues where it stopped.
 
 ![The first run: preparing the GPU](media/windows/first-run.png)
 
@@ -172,5 +176,7 @@ wrong.
   [nvidia.com/drivers](https://www.nvidia.com/drivers) and restart.
 - **"(GPU) is not supported":** kukkiri needs a GTX 16-series / RTX 20-series or newer card.
 - **The first video sits at Starting for a long time:** that is the one-time GPU preparation described above.
-- Anything else: the **Log** panel has the details. Please include it when you
+- Anything else: click **Save log** (above the Log panel) and include the log when you
   [report an issue](https://github.com/treehog2/kukkiri/issues).
+  Every run also keeps a log file in `%LOCALAPPDATA%\kukkiri\logs`. kukkiri replaces your user folder, video names and
+  their folders in it, but please read it first and remove anything you would rather keep private.

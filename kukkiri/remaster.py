@@ -166,7 +166,7 @@ def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch
 def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch: int):
     from kukkiri.detector import CensorDetector, RFDETRSize
     from kukkiri.restorer import VideoRestorer
-    from kukkiri.weights import detector_checkpoint, restorer_weights
+    from kukkiri.weights import detector_checkpoint, restore_detector_dir, restorer_weights
 
     compile_ok = cfg.ltx and importlib.util.find_spec("triton") is not None and os.environ.get("KUKKIRI_LTX_COMPILE", "1") != "0"
     if compile_ok:
@@ -175,7 +175,7 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
         cur = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
         if cur is None or os.path.abspath(cur) == os.path.abspath(default_cache_dir()):
             os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(Path(weights_dir) / "inductor")
-    det_dir = Path(weights_dir) / "vr" if cfg.vr else weights_dir
+    det_dir = Path(weights_dir) / "vr" if cfg.vr else restore_detector_dir(weights_dir)
     detector = CensorDetector(detector_checkpoint(det_dir), size=RFDETRSize(cfg.detector_size), threshold=threshold,
                               device=device.pick().value)
     detector.fast = True
@@ -576,7 +576,7 @@ def _remaster_once(
             from kukkiri import staged
 
             span[:] = STAGED_SPANS["remaster"]
-            t_pass, last_event, first_done = [time.time()], [0.0], [None]
+            t_pass, last_event, first_done, clip_frames = [time.time()], [0.0], [None], [0, 0]
 
             from kukkiri import health
 
@@ -584,14 +584,15 @@ def _remaster_once(
                 health.set_progress(f"{stage} pass", k, n)
                 now = time.time()
                 if stage == "ltx" and k == 1:
-                    first_done[0] = now
+                    first_done[0] = (now, clip_frames[0])
                 if not progress or not n or (k < n and now - last_event[0] < 2):
                     return
                 last_event[0] = now
                 lo, hi = STAGED_SPANS[stage]
                 eta = None
-                if stage == "ltx" and k >= 2 and first_done[0]:
-                    eta = (n - k) * (now - first_done[0]) / (k - 1)
+                if stage == "ltx" and k >= 2 and first_done[0] and clip_frames[0] > first_done[0][1]:
+                    t1, f1 = first_done[0]
+                    eta = (clip_frames[1] - clip_frames[0]) * (now - t1) / (clip_frames[0] - f1)
                 elif stage == "detect" and k > 32:
                     eta = (n - k) * (now - t_pass[0]) / k
                 progress(ProgressEvent(lo + (hi - lo) * k / n, stage, k, n, eta))
@@ -612,13 +613,15 @@ def _remaster_once(
             ltx.warm(CLIP)
             t_pass[0] = time.time()
 
-            def ltx_progress(k, n):
+            def ltx_progress(k, n, fk=0, fn=0):
+                clip_frames[:] = [fk, fn]
                 pass_progress("ltx", k, n)
 
             results = staged.ltx_pass(events, SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0,
                                                                min_window=CLIP + 64, **rng), ltx,
                                       restorer.ltx_min_size, work / "ltx", ltx_progress)
             ltx = None
+            health.pinned["bytes"] = 0
             staged.release_gpu()
             restorer.ltx = staged.ReplayLtx(results)
             if progress:

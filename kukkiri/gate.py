@@ -155,4 +155,16 @@ def scan_keyframes(video: Path, detector_weights: Path, ffmpeg: str = "ffmpeg", 
     a = np.array(kept, dtype=bool) if kept else np.zeros((0, 2), dtype=bool)
     mosaic = float(a[:, 0].mean()) if len(a) else 0.0
     genital = float(a[:, 1].mean()) if len(a) else 0.0
+    del det
+    _free_gpu()
     return RestorableScan(seen, mosaic, genital, round(time.time() - t0, 1))
+
+
+def _free_gpu() -> None:
+    import gc
+
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()

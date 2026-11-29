@@ -16,6 +16,7 @@ from kukkiri.weights import MODELS
 
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".wmv", ".ts", ".m2ts", ".mpg", ".mpeg", ".m4v", ".webm", ".flv"}
 SENSITIVITY = {"normal": 1.0, "high": 0.6, "low": 1.4}
+RESTORE_SENSITIVITY = {**SENSITIVITY, "high": 0.8}
 ADD_MOSAIC_THRESHOLD = 0.25
 LTX_MIN_VRAM_GB = 7.5
 LTX_VR_MIN_VRAM_GB = 30
@@ -90,7 +91,8 @@ def _setup_line(model: str, ltx: bool) -> str:
             keep = _ltx_resident_blocks()
             parts.append("kiyo-ltx in one pass, " + ("the whole model on the GPU" if keep is None else
                                                      f"{keep} of 48 model blocks on the GPU, the rest streamed from RAM"))
-    knobs = [f"{k}={v}" for k, v in sorted(os.environ.items()) if k.startswith("KUKKIRI_") and k != "KUKKIRI_COORDINATOR_PID"]
+    knobs = [f"{k}=" + ("<path>" if "/" in v or "\\" in v else v)
+             for k, v in sorted(os.environ.items()) if k.startswith("KUKKIRI_") and k != "KUKKIRI_COORDINATOR_PID"]
     if knobs:
         parts.append("settings " + " ".join(knobs))
     return "setup: " + ", ".join(parts)
@@ -360,13 +362,21 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     print(_input_line(Path(original or src), Path(dst)) + (f", section {section[0]:g} s + {section[1] or 'to the end'}"
                                                           if section else ""), file=sys.stderr)
 
-    first = {}
+    recent = {}
 
     def progress(ev):
-        eta = f", {ev.eta_s / 60:.1f} min left" if ev.eta_s else ""
-        t0, f0 = first.setdefault(ev.stage, (time.monotonic(), ev.frames_done))
-        dt = time.monotonic() - t0
-        fps = f", {(ev.frames_done - f0) / dt:.0f} fps" if ev.stage == "remaster" and dt > 2 else ""
+        from kukkiri.split import ETA_WINDOW_S
+
+        this_pass = " in this pass" if ev.stage in ("detect", "ltx") else ""
+        eta = f", {ev.eta_s / 60:.1f} min left{this_pass}" if ev.eta_s else ""
+        now, seen = time.monotonic(), recent.setdefault(ev.stage, [])
+        if seen and ev.frames_done < seen[-1][1]:
+            seen.clear()
+        seen.append((now, ev.frames_done))
+        while now - seen[0][0] > ETA_WINDOW_S:
+            seen.pop(0)
+        dt = now - seen[0][0]
+        fps = f", {(ev.frames_done - seen[0][1]) / dt:.0f} fps" if ev.stage == "remaster" and dt > 2 else ""
         print(f"\r{ev.stage}: {ev.pct:5.1f}%{eta}{fps}   ", end="", file=sys.stderr, flush=True)
 
     from kukkiri.remaster import RemasterConfig
@@ -376,7 +386,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     version = version_of(args.model)
     cfg = RemasterConfig(detector_size=detector_size(version),
                          max_pixels=1920 * 1088 if args.max_1080p else None,
-                         threshold_scale=SENSITIVITY[args.sensitivity],
+                         threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
                          ltx=is_ltx(version), max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec)
     existed = Path(dst).exists()
@@ -494,7 +504,7 @@ def _check(args) -> int:
     import shutil
     import subprocess
 
-    from kukkiri.weights import RELEASES, default_dir, download_size, is_ltx, missing, verify, version_of
+    from kukkiri.weights import RELEASES, default_dir, download_size, is_ltx, missing, pending_bytes, verify, version_of
 
     def emit(item, status, detail, item_args=None, **kw):
         print(json.dumps({"item": item, "item_args": item_args or {}, "status": status, "detail": detail, "args": kw},
@@ -554,10 +564,10 @@ def _check(args) -> int:
     while not where.exists() and where != where.parent:
         where = where.parent
     free = shutil.disk_usage(where).free / 1e9
-    need = sum(size for _, size, _ in RELEASES[version][1].values()) / 1e9 if missing(weights, version) else 0.0
+    need = pending_bytes(version, weights) / 1e9 if missing(weights, version) else 0.0
     if need and free < need + 5:
         emit("Free disk space", "warn", "{free} GB free on {path}: the {model} download needs about {size}",
-             free=f"{free:.0f}", path=str(where), model="kiyo-ltx" if is_ltx(version) else model, size=download_size(version))
+             free=f"{free:.0f}", path=str(where), model="kiyo-ltx" if is_ltx(version) else model, size=download_size(version, weights))
     else:
         emit("Free disk space", "warn" if free < 5 else "ok",
              "{free} GB free on {path}: free some space before restoring" if free < 5 else "{free} GB free on {path}",
@@ -565,7 +575,7 @@ def _check(args) -> int:
     shown = "kiyo-ltx" if is_ltx(version) else model
     if missing(weights, version):
         emit("Model files ({model})", "info", "not downloaded yet: the first restore downloads them (about {size})",
-             {"model": shown}, size=download_size(version))
+             {"model": shown}, size=download_size(version, weights))
     elif verify(weights, version):
         emit("Model files ({model})", "fail", "damaged: delete {path} and restore again to download them anew",
              {"model": shown}, path=str(weights))

@@ -63,8 +63,10 @@ def _system_memory() -> list[str]:
         out = []
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
             out.append(f"RAM free {_gb(m.avail)}/{_gb(m.total)} GB, commit free {_gb(m.commit_avail)}/{_gb(m.commit_total)} GB")
-        proc = ctypes.windll.kernel32.GetCurrentProcess()
-        if ctypes.windll.kernel32.K32GetProcessMemoryInfo(proc, ctypes.byref(p), ctypes.sizeof(p)):
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        if k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(p), ctypes.sizeof(p)):
             out.append(f"process RAM {_gb(p.ws)} GB, private {_gb(p.private)} GB")
         return out
     try:

@@ -16,6 +16,9 @@ RELEASES = {
         "detector.json": ("detector.json", 2326, "c9367acbefd8df6a6e526e4f84f920e1eb0a0f3c091436474533131bb85a4429"),
         "restorer.safetensors": ("restorer.safetensors", 39085084, "c7480977eb35246682fe6256959f7afe79f6db1f17ae8f6c2c16488a5fc6f766"),
         "detector-b32-fp16.onnx": ("export_b32_fp16/rfdetr-seg-medium.h16.onnx", 65103632, "a9371a3a7899cc22e6be127cb1fb7b61e7cc79e2eeb5523a3eb13afbd2c107e0"),
+        "detector-restore.safetensors": ("restore/detector.safetensors", 141176868, "97a73959ace88973a9eb4a1bf7aab931ef3c8ce9671b979597521dd4986f5340"),
+        "detector-restore.json": ("restore/detector.json", 2326, "4b6536e9df401d62b49b0df81a803ad5e74ad29e7294ea3c83de2a156d0d85f4"),
+        "detector-restore-b32-fp16.onnx": ("restore/export_b32_fp16/rfdetr-seg-medium.h16.onnx", 65103632, "a4dfc5adfce2a720d8da5bbcfb1d8c05f7ffdde8a2c119cad2fe05e492cdaa77"),
     }),
     "ltx-v1": ("seg_medium", {
         "detector.safetensors": ("detector.safetensors", 141176868, "43a37ca65c3d6a6d8cca9c2feb8e5621b908bb085a718208f790a62ccb821327"),
@@ -25,6 +28,9 @@ RELEASES = {
         "vae.safetensors": ("ltx-vae.safetensors", 1452269922, "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d"),
         "prompt.safetensors": ("ltx-prompt.safetensors", 8388704, "46f8652e075d12b501f6a21bda80e373dd956aa0f1ce897ca0c82ff7b21af511"),
         "detector-b32-fp16.onnx": ("export_b32_fp16/rfdetr-seg-medium.h16.onnx", 65103632, "a9371a3a7899cc22e6be127cb1fb7b61e7cc79e2eeb5523a3eb13afbd2c107e0"),
+        "detector-restore.safetensors": ("restore/detector.safetensors", 141176868, "97a73959ace88973a9eb4a1bf7aab931ef3c8ce9671b979597521dd4986f5340"),
+        "detector-restore.json": ("restore/detector.json", 2326, "4b6536e9df401d62b49b0df81a803ad5e74ad29e7294ea3c83de2a156d0d85f4"),
+        "detector-restore-b32-fp16.onnx": ("restore/export_b32_fp16/rfdetr-seg-medium.h16.onnx", 65103632, "a4dfc5adfce2a720d8da5bbcfb1d8c05f7ffdde8a2c119cad2fe05e492cdaa77"),
     }),
     "v3": ("seg_small", {
         "detector.safetensors": ("detector.safetensors", 135624836, "fbdd397d840844568c3a566c27ecda2ea5ad820bd9668bf6a6d73e3ef6982b31"),
@@ -49,8 +55,14 @@ def version_of(model: str | None) -> str:
     return v
 
 
-def download_size(version: str = VERSION) -> str:
-    n = sum(size for _, size, _ in RELEASES[version][1].values())
+def pending_bytes(version: str = VERSION, dest: Path | None = None) -> int:
+    return sum(size for local, size, _ in RELEASES[version][1].values()
+               if dest is None or not (Path(dest) / local).is_file() or (Path(dest) / local).stat().st_size != size
+               if NEEDS_ONNX or not local.endswith(".onnx"))
+
+
+def download_size(version: str = VERSION, dest: Path | None = None) -> str:
+    n = pending_bytes(version, dest)
     return f"{n / 1e9:.0f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
 
 
@@ -100,7 +112,7 @@ def _sha256(path: Path) -> str:
 def verify(dest: Path, version: str = VERSION) -> list[str]:
     bad = []
     for name, (local, size, sha) in files(version).items():
-        if local == onnx_name(version) and not NEEDS_ONNX:
+        if local.endswith(".onnx") and not NEEDS_ONNX:
             continue
         p = Path(dest) / local
         if not p.is_file() or p.stat().st_size != size or _sha256(p) != sha:
@@ -166,8 +178,8 @@ def download(dest: Path, base_url: str | None = None, log=print, version: str = 
     table = files(version)
     for name in todo:
         local, size, sha = table[name]
-        if local == onnx_name(version):
-            _drop_stale_derived(dest)
+        if local.endswith(".onnx"):
+            _drop_stale_derived((dest / local).parent.parent)
         part = dest / f"{local}.part"
         part.parent.mkdir(parents=True, exist_ok=True)
         log(f"downloading {name} ({size / 1e6:.0f} MB)")
@@ -193,6 +205,9 @@ def missing(weights_dir: Path, version: str = VERSION) -> list[str]:
         out.append("detector")
     elif not ((d / "detector.pth").is_file() or release):
         out.append("detector")
+    if release and any(not (d / local).is_file() for local, _, _ in RELEASES.get(version, ("", {}))[1].values()
+                       if local.startswith(f"{RESTORE_DIR}/") and (NEEDS_ONNX or not local.endswith(".onnx"))):
+        out += [] if "detector" in out else ["detector"]
     if not ((d / "primary.pth").is_file() or (d / "restorer.safetensors").is_file()):
         out.append("restorer")
     if is_ltx(version) and not all(p.is_file() for p in ltx_paths(d)):
@@ -232,6 +247,14 @@ def detector_checkpoint(weights_dir: Path) -> Path:
         torch.save({"model": load_file(str(d / "detector.safetensors")), **meta}, tmp)
         tmp.replace(ckpt)
     return ckpt
+
+
+RESTORE_DIR = "restore"
+
+
+def restore_detector_dir(weights_dir: Path) -> Path:
+    r = Path(weights_dir) / RESTORE_DIR
+    return r if (r / "detector.safetensors").is_file() or (r / "detector.pth").is_file() else Path(weights_dir)
 
 
 def vr_dir(weights_dir: Path) -> Path:
