@@ -11,7 +11,7 @@ import numpy as np
 
 from kukkiri import trt_compat
 from kukkiri.constants import DETECT_BATCH_SIZE, DETECT_CONF_THRESHOLD
-from kukkiri.device import Device
+from kukkiri.device import Device, half_broken
 
 
 class RFDETRSize(str, Enum):
@@ -271,7 +271,7 @@ class CensorDetector:
                 H, W = fr[0].shape[:2]
                 x = _model_input(fr, dev, res)
                 x = (x - mean) / std
-                with torch.autocast(dev.type, dtype=torch.float16, enabled=dev.type == "cuda"):
+                with torch.autocast(dev.type, dtype=torch.float16, enabled=dev.type == "cuda" and not half_broken()):
                     pred = net(x)
                 if isinstance(pred, tuple):
                     d = {"pred_logits": pred[1], "pred_boxes": pred[0]}
@@ -317,7 +317,7 @@ class CensorDetector:
                 ]
             )
             batch = batch.flip(-1).permute(0, 3, 1, 2).float().div_(255.0)
-            with torch.autocast(dev.type, dtype=torch.float16, enabled=dev.type == "cuda"):
+            with torch.autocast(dev.type, dtype=torch.float16, enabled=dev.type == "cuda" and not half_broken()):
                 dets_list = self.model.predict(list(batch), threshold=self.threshold, include_source_image=False)
             if not isinstance(dets_list, list):
                 dets_list = [dets_list]

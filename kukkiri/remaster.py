@@ -180,7 +180,18 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
                               device=device.pick().value)
     detector.fast = True
     detector.trt = device.pick() is Device.CUDA
-    restorer = VideoRestorer(restorer_weights(weights_dir), device=device.pick().value, trt_steps=True, engine_dir=weights_dir)
+    if device.pick() is Device.CUDA:
+        import torch
+
+        if torch.cuda.get_device_properties(0).total_memory < 7.5 * 2**30:
+            os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "1")
+    full = device.half_broken()
+    if full:
+        os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", "1")
+        batch = min(batch, max(1, int(os.environ["KUKKIRI_PRIMARY_BATCH"])))
+        logger.info("kiyo in full precision on this GPU (half precision gives black areas on it; slower)")
+    restorer = VideoRestorer(restorer_weights(weights_dir), device=device.pick().value, fp16=not full, trt_steps=not full,
+                             cuda_graph=not full, engine_dir=weights_dir)
     restorer.graph_batch = batch
     if cfg.ltx:
         from kukkiri.ltx import LtxRestorer

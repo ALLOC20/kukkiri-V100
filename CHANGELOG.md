@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1
+
+### Fixes
+
+- Black restored areas on GTX 16-series and Quadro T-series GPUs (T400 to T2000): kiyo now runs in full precision on them (slower)
+- kiyo-v4 on 6 GB GPUs no longer runs out of GPU memory
+
 ## 0.12.0
 
 ### Fixes

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import threading
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -32,6 +33,19 @@ def pick() -> Device:
     if not torch.cuda.is_available() and torch.backends.mps.is_available():
         return Device.MPS
     return Device.CUDA
+
+
+def half_broken() -> bool:
+    env = os.environ.get("KUKKIRI_FP32")
+    if env:
+        return env == "1"
+    if pick() is not Device.CUDA:
+        return False
+    import torch
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 5):
+        return False
+    return not re.search(r"RTX|TITAN|\bT4\b", torch.cuda.get_device_name())
 
 
 _lock = threading.RLock()

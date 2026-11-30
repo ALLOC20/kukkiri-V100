@@ -8,7 +8,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from kukkiri.device import Device, env_problem, pick
+from kukkiri.device import Device, env_problem, half_broken, pick
 from kukkiri.errors import Explained, FFmpegError, NotEnoughDisk
 from kukkiri.tools import tool
 from kukkiri.weights import MODELS
@@ -82,6 +82,8 @@ def _setup_line(model: str, ltx: bool) -> str:
     ram = _ram_gb()
     if ram:
         parts.append(f"{ram:.0f} GB RAM")
+    if pick() is Device.CUDA and half_broken():
+        parts.append("kiyo in full precision (half precision gives black areas on this GPU)")
     if ltx and pick() is Device.CUDA:
         from kukkiri.remaster import _ltx_resident_blocks, _ltx_staged
 
@@ -588,7 +590,7 @@ def _check(args) -> int:
     else:
         emit("ffmpeg", "fail", "not found")
     if nvidia:
-        prepared = any(weights.glob("export_*/*.engine")) and any(weights.glob("primary_steps/*.ep"))
+        prepared = any(weights.glob("export_*/*.engine")) and (half_broken() or any(weights.glob("primary_steps/*.ep")))
         emit("GPU preparation", "ok" if prepared else "info",
              "done" if prepared else "not yet: the first restore takes 10 to 20 minutes longer")
     return 0
