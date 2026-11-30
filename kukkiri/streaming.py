@@ -15,6 +15,7 @@ from kukkiri.geometry import (
     build_clip_canvas_gpu,
     build_fixed_canvas_gpu,
     fixed_canvas_layout,
+    mosaic_block,
     seam_weights,
     uncanvas_frame,
 )
@@ -73,7 +74,10 @@ def _accumulate_job_gpu(track: Track, sp, wts, cc, restored, scale, acc: dict) -
         else:
             crop = restored[k, top * scale : (top + th) * scale, left * scale : (left + tw) * scale]
             crop = crop.permute(2, 0, 1)[None].float()
-            crop = F.interpolate(crop, size=(y1 - y0, x1 - x0), mode="bilinear", align_corners=False, antialias=False)[0]
+            if x1 - x0 > crop.shape[-1]:
+                crop = F.interpolate(crop, size=(y1 - y0, x1 - x0), mode="bicubic", align_corners=False)[0]
+            else:
+                crop = F.interpolate(crop, size=(y1 - y0, x1 - x0), mode="area")[0]
         key = (track.track_id, fi)
         rect = cc.rects[k]
         if key not in acc:
@@ -93,28 +97,75 @@ def _accumulate_job_gpu(track: Track, sp, wts, cc, restored, scale, acc: dict) -
         acc[key] = (s2, t2, u)
 
 
+MATCH_MEAN_CAP = 5.0
+MATCH_MEAN_BLOCKS = 5.0
+
+
+def _gauss(x, sigma: float):
+    import torch
+    import torch.nn.functional as F
+
+    r = max(1, int(3 * sigma + 0.5))
+    k = torch.exp(-0.5 * (torch.arange(-r, r + 1, device=x.device, dtype=x.dtype) / sigma) ** 2)
+    k = k / k.sum()
+    c = x.shape[1]
+    x = F.conv2d(F.pad(x, (r, r, 0, 0), mode="replicate"), k.view(1, 1, 1, -1).expand(c, 1, 1, -1), groups=c)
+    return F.conv2d(F.pad(x, (0, 0, r, r), mode="replicate"), k.view(1, 1, -1, 1).expand(c, 1, -1, 1), groups=c)
+
+
+def _match_local_mean(crop, region, valid, sigma: float):
+    import torch
+    import torch.nn.functional as F
+
+    h, w = crop.shape[-2:]
+    step = max(1, int(round(sigma / 4)))
+    small = (max(1, -(-h // step)), max(1, -(-w // step)))
+    wgt = torch.ones_like(crop[:1]) if valid is None else valid.to(crop.dtype)
+    diff = F.interpolate(((crop - region) * wgt)[None], size=small, mode="area")
+    den = F.interpolate(wgt[None], size=small, mode="area")
+    field = _gauss(diff, sigma / step) / _gauss(den, sigma / step).clamp_min(1e-3)
+    field = field.clamp(-MATCH_MEAN_CAP, MATCH_MEAN_CAP)
+    return crop - F.interpolate(field, size=(h, w), mode="bilinear", align_corners=False)[0]
+
+
+def _match_mean_blocks() -> float:
+    try:
+        return max(0.0, float(os.environ.get("KUKKIRI_MATCH_MEAN", MATCH_MEAN_BLOCKS)))
+    except ValueError:
+        return MATCH_MEAN_BLOCKS
+
+
 def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarray, frame_hw) -> bool:
     import torch
 
     touched = False
+    block = mosaic_block(frame_hw[0])
+    sigma = _match_mean_blocks() * block
     for tr in tracks:
         key = (tr.track_id, fi)
         if key not in acc:
             continue
         s, tot, rect = acc.pop(key)
         x0, y0, x1, y1 = rect
+        fix = fi in tr.ltx_frames
         m = torch.from_numpy(blend_mask(tr.masks.get(fi), rect, frame_hw)).to(s.device).permute(2, 0, 1)
+        valid = None
         if isinstance(tot, torch.Tensor):
             crop = s / tot.clamp_min(1e-6)
-            m = m * (tot > 0)
+            valid = tot > 0
+            m = m * valid
         else:
             crop = s / max(tot, 1e-6)
         if isinstance(frame, torch.Tensor):
             region = frame[y0:y1, x0:x1].permute(2, 0, 1).float()
+            if fix and sigma > 0:
+                crop = _match_local_mean(crop, region, valid, sigma)
             frame[y0:y1, x0:x1] = (region * (1.0 - m) + crop * m).round().clamp(0, 255).to(torch.uint8).permute(1, 2, 0)
             touched = True
             continue
         region = torch.from_numpy(np.ascontiguousarray(frame[y0:y1, x0:x1])).to(crop.device).permute(2, 0, 1).float()
+        if fix and sigma > 0:
+            crop = _match_local_mean(crop, region, valid, sigma)
         out = (region * (1.0 - m) + crop * m).round().clamp(0, 255).to(torch.uint8).permute(1, 2, 0).contiguous()
         frame[y0:y1, x0:x1] = out.cpu().numpy()
         touched = True
@@ -353,6 +404,7 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
                 outs[k] = r
         for k in (k for k, t in enumerate(to_ltx) if t):
             _, tr, sp, _ = group[k]
+            tr.ltx_frames.update(sp)
             if getattr(ltx, "needs_pixels", True) or getattr(tr, "fisheye", None):
                 ccs[k] = build_fixed_canvas_gpu(tr, sp, frames, ltx.canvas)
             else:

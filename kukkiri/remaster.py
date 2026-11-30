@@ -116,15 +116,18 @@ def _ltx_staged() -> bool:
 
     env = os.environ.get("KUKKIRI_LTX_STAGED")
     if env:
-        return env == "1"
-    gb = torch.cuda.get_device_properties(0).total_memory / 2**30
-    ram = _windows_ram_gb()
-    short = ram is not None and ram < LTX_STAGED_RAM_GB and gb < LTX_LOW_VRAM_GB
-    if gb < LTX_STAGED_GB or short:
+        staged = env == "1"
+    else:
+        gb = torch.cuda.get_device_properties(0).total_memory / 2**30
+        ram = _windows_ram_gb()
+        short = ram is not None and ram < LTX_STAGED_RAM_GB and gb < LTX_LOW_VRAM_GB
+        staged = gb < LTX_STAGED_GB or short
+        if staged:
+            logger.info(f"kiyo-ltx staged mode ({gb:.0f} GB GPU{f', {ram:.0f} GB RAM' if short else ''}): detection, LTX and kiyo run as separate passes (slower)")
+    if staged:
         os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "1.5")
-        logger.info(f"kiyo-ltx staged mode ({gb:.0f} GB GPU{f', {ram:.0f} GB RAM' if short else ''}): detection, LTX and kiyo run as separate passes (slower)")
-        return True
-    return False
+        os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", "1")
+    return staged
 
 
 def _ltx_resident_blocks() -> int | None:

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.2
+
+### Fixes
+
+- kiyo-ltx: no faint bright rim or soft band around the restored areas ([#8](https://github.com/treehog2/kukkiri/issues/8), thanks to @sh202603 for the measurements and the fix)
+- kiyo-ltx on 8-12 GB GPUs uses about 2 GB less GPU memory near the end of a restore, which ran out on some cards ([#7](https://github.com/treehog2/kukkiri/issues/7))
+
 ## 0.12.1
 
 ### Fixes

@@ -79,6 +79,7 @@ class Track:
     face_frames: int = 0
     face_score: float = 0.0
     score: float = 0.0
+    ltx_frames: set[int] = field(default_factory=set)
 
     @property
     def start(self) -> int:
