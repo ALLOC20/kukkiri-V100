@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.3
+
+### Fixes
+
+- Less GPU memory at the start of each batch: 4K and VR videos stalled or ran out of GPU memory partway on 24 GB cards
+- On Linux (not WSL), PyTorch hands unused GPU memory back on long runs ([GPU memory](https://github.com/treehog2/kukkiri/blob/main/docs/linux.md#gpu-memory))
+
 ## 0.12.2
 
 ### Fixes

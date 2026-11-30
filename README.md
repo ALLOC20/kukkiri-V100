@@ -41,23 +41,14 @@ git clone https://github.com/treehog2/kukkiri && cd kukkiri
 ./install.sh            # add --gui for the desktop app
 ```
 
-It checks the NVIDIA driver (580 or newer), Python (3.12 or newer) and ffmpeg, then installs kukkiri and kiyo-ltx's
-packages into `.venv` (about 10 GB) and runs `kukkiri check`. kiyo-ltx is fastest with a C compiler and Python's
-headers installed (`sudo apt install build-essential python3-dev`). To install by hand instead, the pinned packages
-are in [packaging/linux](packaging/linux).
-
-Or with Docker (NVIDIA Container Toolkit, driver 580 or newer); the image includes kiyo-ltx's packages:
+Or with Docker (NVIDIA Container Toolkit, driver 580 or newer):
 
 ```
-docker run --rm --gpus all -v "$PWD:/data" -v "$PWD/weights:/weights" ghcr.io/treehog2/kukkiri \
-    restore /data/input.mp4 -o /data/restored.mp4 --weights /weights
+docker run --rm --gpus all -v "$PWD:/data" -v "$PWD/weights:/weights" -e KUKKIRI_LOG_DIR=/data/logs \
+    ghcr.io/treehog2/kukkiri restore /data/input.mp4 -o /data/restored.mp4 --weights /weights
 ```
 
-To build the image yourself: `docker build -t kukkiri .`
-
-Keep the weights folder mounted writable, so the GPU engines built on the first run are reused.
-
-The desktop app (`./install.sh --gui`, then `kukkiri-gui`) works as in the [Windows guide](docs/windows.md).
+Details, the desktop app, several GPUs and memory settings: [Linux guide](docs/linux.md).
 
 ### Mac (Apple Silicon, experimental)
 

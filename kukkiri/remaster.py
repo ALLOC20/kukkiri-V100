@@ -224,7 +224,7 @@ def _cut_flags(batch, prev, cut_tv: float):
     import torch
     import torch.nn.functional as F
 
-    x = F.interpolate(torch.stack(list(batch)).permute(0, 3, 1, 2).float(), size=(36, 64), mode="area")
+    x = torch.cat([F.interpolate(f.permute(2, 0, 1)[None].float(), size=(36, 64), mode="area") for f in batch])
     q = (x / 32).long().clamp(0, 7)
     idx = (q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]).view(len(batch), -1)
     h = torch.zeros(len(batch), 512, device=x.device).scatter_add_(1, idx, torch.ones_like(idx, dtype=torch.float))

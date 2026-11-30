@@ -95,6 +95,9 @@ def _setup_line(model: str, ltx: bool) -> str:
                                                      f"{keep} of 48 model blocks on the GPU, the rest streamed from RAM"))
     knobs = [f"{k}=" + ("<path>" if "/" in v or "\\" in v else v)
              for k, v in sorted(os.environ.items()) if k.startswith("KUKKIRI_") and k != "KUKKIRI_COORDINATOR_PID"]
+    alloc = os.environ.get("PYTORCH_CUDA_ALLOC_CONF") or os.environ.get("PYTORCH_ALLOC_CONF")
+    if alloc:
+        knobs.append(f"PYTORCH_CUDA_ALLOC_CONF={alloc}")
     if knobs:
         parts.append("settings " + " ".join(knobs))
     return "setup: " + ", ".join(parts)
