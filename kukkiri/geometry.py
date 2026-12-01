@@ -11,6 +11,7 @@ MARGIN_BLOCKS = 2
 SMOOTH = 3
 CLIP = 96
 SEAM = 12
+LEAD = 8 * ((SEAM - 1) // 8) + 1
 LOOKBACK = 12
 BLOCK_FRAC = 1 / 36
 
@@ -139,6 +140,36 @@ def _canvas_gpu(frames_idx: list[int], frames, size: int, rects: list[Box], s: f
     return ClipCanvas(list(frames_idx), rects, (s, s), sizes, pads, torch.stack(crops))
 
 
+def keep_lead(cc: ClipCanvas, restored) -> dict:
+    first = len(cc.frames) - SEAM
+    return {cc.frames[j]: (cc.rects[j], cc.pads[j], cc.sizes[j], np.array(restored[j]) if isinstance(restored, np.ndarray)
+                           else restored[j].clone()) for j in range(first, first + LEAD)}
+
+
+def lead_canvas(prev: dict, cc: ClipCanvas, frames, size: int):
+    import torch
+    import torch.nn.functional as F
+
+    idx = cc.frames[:LEAD]
+    if len(idx) < LEAD or any(i not in prev for i in idx):
+        return None
+    dev = cc.crops.device if isinstance(cc.crops, torch.Tensor) else torch.device("cpu")
+    out = []
+    for i, (nx0, ny0, nx1, ny1) in zip(idx, cc.rects):
+        (x0, y0, x1, y1), (top, left), (th, tw), r = prev[i]
+        f = frames[i]
+        f = f if isinstance(f, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(f))
+        win = f[ny0:ny1, nx0:nx1].to(dev).clone()
+        ax0, ay0, ax1, ay1 = max(x0, nx0), max(y0, ny0), min(x1, nx1), min(y1, ny1)
+        if ax1 > ax0 and ay1 > ay0:
+            crop = torch.as_tensor(r).to(dev)[top : top + th, left : left + tw].permute(2, 0, 1)[None].float()
+            mode = dict(mode="bicubic", align_corners=False) if x1 - x0 > tw else dict(mode="area")
+            crop = F.interpolate(crop, size=(y1 - y0, x1 - x0), **mode)[0].round().clamp(0, 255).to(torch.uint8)
+            win[ay0 - ny0 : ay1 - ny0, ax0 - nx0 : ax1 - nx0] = crop.permute(1, 2, 0)[ay0 - y0 : ay1 - y0, ax0 - x0 : ax1 - x0]
+        out.append(_canvas_gpu([0], [win], size, [(0, 0, nx1 - nx0, ny1 - ny0)], cc.scale_hw[0]).crops[0])
+    return torch.stack(out)
+
+
 def uncanvas_frame(cc: ClipCanvas, k: int, restored: np.ndarray, scale: int = 1) -> np.ndarray:
     top, left = cc.pads[k]
     th, tw = cc.sizes[k]
@@ -195,6 +226,55 @@ def _region_under(mask_full: np.ndarray, rect: Box, frame_hw: tuple[int, int]) -
     part = up[oy : oy + (y1 - y0), ox : ox + (x1 - x0)]
     out[: part.shape[0], : part.shape[1]] = part
     return out
+
+
+MOSAIC_EDGE_RATIO = 3.0
+MOSAIC_EDGE_REPEAT = 0.3
+
+
+def looks_mosaic(frame, grid_mask: np.ndarray) -> bool:
+    import torch
+
+    if frame is None or not grid_mask.any():
+        return False
+    ys, xs = np.nonzero(grid_mask)
+    gh, gw = grid_mask.shape
+    h, w = frame.shape[:2]
+    y0, y1, x0, x1 = ys.min() * h // gh, (ys.max() + 1) * h // gh, xs.min() * w // gw, (xs.max() + 1) * w // gw
+    b = mosaic_block(h)
+    if y1 - y0 < 3 * b or x1 - x0 < 3 * b:
+        return False
+    crop = frame[y0:y1, x0:x1]
+    crop = crop if isinstance(crop, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(crop))
+    g = crop.float().mean(-1).cpu().numpy()
+    rows = (np.arange(y0, y1) * gh // h)[:, None]
+    cols = (np.arange(x0, x1) * gw // w)[None, :]
+    sel = grid_mask[rows, cols]
+    ratios, repeats, hits = [], [], []
+    for ax in (1, 0):
+        d = np.abs(np.diff(g, axis=ax))
+        s = sel[:, 1:] & sel[:, :-1] if ax == 1 else sel[1:] & sel[:-1]
+        cnt = s.sum(axis=1 - ax)
+        prof = (d * s).sum(axis=1 - ax) / np.maximum(cnt, 1)
+        prof = prof[cnt > 0]
+        best_ratio = best_repeat = 0.0
+        best_hits = 0
+        for p in (b - 1, b, b + 1):
+            n = len(prof) // p
+            if n < 3:
+                continue
+            ch = prof[: n * p].reshape(n, p)
+            mean = ch.mean(0)
+            ph = int(np.argmax(mean))
+            best_ratio = max(best_ratio, float(mean[ph] / (np.median(mean) + 1e-3)))
+            near = ch[:, max(ph - 1, 0) : ph + 2].max(1)
+            step = near >= 3 * np.median(ch, axis=1) + 1
+            best_repeat, best_hits = max(best_repeat, float(step.mean())), max(best_hits, int(step.sum()))
+        ratios.append(best_ratio)
+        repeats.append(best_repeat)
+        hits.append(best_hits)
+    return (sum(ratios) / 2 >= MOSAIC_EDGE_RATIO and sum(repeats) / 2 >= MOSAIC_EDGE_REPEAT
+            and min(hits) >= 1 and sum(hits) >= 3)
 
 
 def blend_mask(mask_full: np.ndarray | None, rect: Box, frame_hw: tuple[int, int]) -> np.ndarray:

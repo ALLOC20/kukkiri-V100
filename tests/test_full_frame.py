@@ -24,7 +24,7 @@ class _Ltx:
     def __init__(self):
         self.shapes = []
 
-    def restore_canvas(self, x):
+    def restore_canvas(self, x, lead=None):
         self.shapes.append(tuple(x.shape))
         return x.numpy()
 
@@ -41,7 +41,7 @@ def test_every_frame_once_in_order_and_unchanged(n):
 
 def test_too_little_gpu_memory_says_so():
     class Full:
-        def restore_canvas(self, x):
+        def restore_canvas(self, x, lead=None):
             raise torch.OutOfMemoryError("x")
 
     with pytest.raises(MemoryError, match="50x30"):

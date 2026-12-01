@@ -297,10 +297,35 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
             is_face[tr.track_id] = is_face_track(tr)
         return is_face[tr.track_id]
 
+    begun: set[int] = set()
+    recent: dict = {}
+    from kukkiri.geometry import looks_mosaic
+
+    tk.mosaic_at = (lambda f, cells: False) if vr else (lambda f, cells: looks_mosaic(recent.get(f), cells))
+
+    def begin(tr) -> None:
+        from kukkiri.geometry import SEAM
+
+        if tr.track_id in begun:
+            return
+        begun.add(tr.track_id)
+        p = tr.split_from
+        if p is not None and not face(tr) and not is_face.get(p.track_id, is_face_track(p)):
+            tk.hand_in(tr, SEAM)
+        tr.split_from = None
+
     def close(tracks):
+        from kukkiri.geometry import SEAM
+
         for tr in tracks:
             place(tr)
+            begin(tr)
+            begun.discard(tr.track_id)
             verdict = face(tr)
+            ab = tr.absorbed_by
+            if ab is not None and not verdict and not is_face.get(ab.track_id, is_face_track(ab)):
+                tk.hand_over(tr, SEAM)
+            tr.absorbed_by = None
             is_face.pop(tr.track_id, None)
             if verdict:
                 stats["n_face_tracks"] = stats.get("n_face_tracks", 0) + 1
@@ -324,7 +349,7 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
             else:
                 with device.gpu_lock():
                     per_frame = detector.detect_frames(batch, batch_size=32)
-            for cut, dets in zip(cuts, per_frame):
+            for frame, cut, dets in zip(batch, cuts, per_frame):
                 dets = [d for d in dets if d.label in (MOSAIC_LABEL, FACE_LABEL)]
                 if fi >= len(source.pending):
                     break
@@ -332,10 +357,14 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
                     stats["n_cuts"] += 1
                     close(tk.finish())
                 stats["n_detections"] += len(dets)
+                if not vr:
+                    recent[fi] = frame
+                    recent.pop(fi - 2, None)
                 close(tk.push(fi, dets))
                 for tr in tk.active:
                     place(tr)
                     for job in em.poll(tr, tk.confirmed[tr.track_id]):
+                        begin(tr)
                         if not face(tr):
                             source.put(job)
                 source.advance(min([em.next_start(tr) for tr in tk.active] + [fi + 1]))

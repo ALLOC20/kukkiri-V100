@@ -16,6 +16,7 @@ PREFIX = "model.diffusion_model."
 SIGMAS = (1.0, 0.725, 0.0)
 FPS = 30.0
 SEED = 42
+LEAD_STRENGTH = 0.85
 
 
 class Int8Linear(torch.nn.Module):
@@ -264,7 +265,7 @@ class LtxRestorer:
     def warm(self, n_frames: int) -> None:
         self._warming = True
         try:
-            self.restore_canvas(np.zeros((n_frames, self.canvas, self.canvas, 3), np.uint8))
+            self._warm_clips(n_frames)
             failed = None
         except torch.OutOfMemoryError:
             raise
@@ -284,18 +285,26 @@ class LtxRestorer:
             torch._C._host_emptyCache()
             self.__init__(self.weights_dir, str(self.device), compile=False, resident_blocks=self.resident_blocks)
             self._warming = True
-            self.restore_canvas(np.zeros((n_frames, self.canvas, self.canvas, 3), np.uint8))
+            self._warm_clips(n_frames)
         torch.cuda.synchronize()
         self._warming = False
 
-    def restore_clip(self, tr, sp, cc) -> np.ndarray:
-        return self.restore_canvas(cc.crops)
+    def _warm_clips(self, n_frames: int) -> None:
+        from kukkiri.geometry import LEAD
+
+        blank = np.zeros((n_frames, self.canvas, self.canvas, 3), np.uint8)
+        self.restore_canvas(blank)
+        self.restore_canvas(blank, blank[:LEAD])
+
+    def restore_clip(self, tr, sp, cc, lead=None) -> np.ndarray:
+        return self.restore_canvas(cc.crops, lead)
 
     @torch.inference_mode()
-    def restore_canvas(self, crops) -> np.ndarray:
+    def restore_canvas(self, crops, lead=None) -> np.ndarray:
         from ltx_core.components.diffusion_steps import EulerDiffusionStep
         from ltx_core.components.noisers import GaussianNoiser
         from ltx_core.components.patchifiers import VideoLatentPatchifier
+        from ltx_core.conditioning.types.latent_cond import VideoConditionByLatentIndex
         from ltx_core.conditioning.types.reference_video_cond import VideoConditionByReferenceLatent
         from ltx_core.tools import VideoLatentTools
         from ltx_core.types import SpatioTemporalScaleFactors, VideoLatentShape, VideoPixelShape
@@ -318,6 +327,11 @@ class LtxRestorer:
             x = torch.cat([x, x[-1:].expand(m - n, -1, -1, -1)])
         video = (x.permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
         ref = self.encoder(video).to(self.dtype)
+        conds = [VideoConditionByReferenceLatent(ref)]
+        if lead is not None:
+            y = lead if isinstance(lead, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(lead))
+            y = (y.to(self.device).flip(-1).permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
+            conds.insert(0, VideoConditionByLatentIndex(self.encoder(y).to(self.dtype), LEAD_STRENGTH, 0))
         if self.resident_blocks is not None:
             del video, x
             torch.cuda.empty_cache()
@@ -329,7 +343,7 @@ class LtxRestorer:
             scale_factors=sf,
         )
         spec = ModalitySpec(
-            latent=latent, conditioning_fps=FPS, context=self.context, conditionings=[VideoConditionByReferenceLatent(ref)]
+            latent=latent, conditioning_fps=FPS, context=self.context, conditionings=conds
         )
         tools = VideoLatentTools(
             VideoLatentPatchifier(patch_size=1), VideoLatentShape.from_torch_shape(latent.shape), FPS, scale_factors=sf

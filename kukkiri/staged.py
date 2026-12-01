@@ -74,12 +74,13 @@ def check_disk(work: Path, n_clips: int, clip_bytes: float = CLIP_BYTES) -> None
 
 
 def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=None) -> dict:
-    from kukkiri.geometry import build_fixed_canvas_gpu
+    from kukkiri.geometry import SEAM, build_fixed_canvas_gpu, keep_lead, lead_canvas
 
     jobs = sorted(((sp[0], sp[-1], tr, sp) for kind, job in events if kind == "job"
                    for _, tr, sp, _ in [job] if routes_to_ltx(tr, sp, min_size, frames.hw[0])),
                   key=lambda j: (j[0], j[1]))
     out, k, head = {}, 0, 0
+    starts, leads = {(j[2].track_id, j[0]) for j in jobs}, {}
     clip_frames, done_frames = sum(len(j[3]) for j in jobs), [0]
     work.mkdir(parents=True, exist_ok=True)
     check_disk(work, len(jobs))
@@ -95,7 +96,13 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
             _, _, tr, sp = jobs[k]
             cc = build_fixed_canvas_gpu(tr, sp, frames, ltx.canvas)
             p = work / f"ltx_{tr.track_id}_{sp[0]}.npz"
-            saving.append(pool.submit(_save_clip, p, ltx.restore_canvas(cc.crops)))
+            prev = leads.pop((tr.track_id, sp[0]), None)
+            fish = bool(getattr(tr, "fisheye", None))
+            lead = lead_canvas(prev, cc, frames, ltx.canvas) if prev and not fish else None
+            restored = ltx.restore_canvas(cc.crops, lead)
+            if not fish and (tr.track_id, sp[-1] - SEAM + 1) in starts:
+                leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(cc, restored)
+            saving.append(pool.submit(_save_clip, p, restored))
             while len(saving) > 2:
                 saved(saving.pop(0))
             out[(tr.track_id, sp[0])] = p

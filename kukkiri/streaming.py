@@ -15,6 +15,8 @@ from kukkiri.geometry import (
     build_clip_canvas_gpu,
     build_fixed_canvas_gpu,
     fixed_canvas_layout,
+    keep_lead,
+    lead_canvas,
     mosaic_block,
     seam_weights,
     uncanvas_frame,
@@ -141,6 +143,7 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
     touched = False
     block = mosaic_block(frame_hw[0])
     sigma = _match_mean_blocks() * block
+    cover = None
     for tr in tracks:
         key = (tr.track_id, fi)
         if key not in acc:
@@ -156,6 +159,14 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
             m = m * valid
         else:
             crop = s / max(tot, 1e-6)
+        w = tr.fade.get(fi)
+        if w is not None:
+            c = cover[:, y0:y1, x0:x1] if cover is not None else torch.zeros_like(m[:1])
+            m = m * (w + (1.0 - w) * (1.0 - c))
+        elif any(fi in t.fade for t in tracks):
+            if cover is None:
+                cover = torch.zeros((1, *frame_hw), device=s.device)
+            cover[:, y0:y1, x0:x1] = torch.maximum(cover[:, y0:y1, x0:x1], m[:1])
         if isinstance(frame, torch.Tensor):
             region = frame[y0:y1, x0:x1].permute(2, 0, 1).float()
             if fix and sigma > 0:
@@ -244,7 +255,7 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
             t0 = _time.time()
             with source.lock:
                 trs = by_frame.pop(nxt, ())
-            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (t.start, t.track_id)), acc, f, frame_hw):
+            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw):
                 touched.add(nxt)
             t1 = _time.time()
             sink(nxt, f)
@@ -379,6 +390,8 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
 
     ltx = getattr(restorer, "ltx", None)
 
+    leads: dict[tuple, dict] = {}
+
     def large(tr, sp) -> bool:
         return routes_to_ltx(tr, sp, restorer.ltx_min_size, frame_hw[0])
 
@@ -403,13 +416,22 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
             for k, r in zip(small, res):
                 outs[k] = r
         for k in (k for k, t in enumerate(to_ltx) if t):
-            _, tr, sp, _ = group[k]
+            _, tr, sp, wts = group[k]
             tr.ltx_frames.update(sp)
+            prev = leads.pop((tr.track_id, sp[0]), None)
             if getattr(ltx, "needs_pixels", True) or getattr(tr, "fisheye", None):
                 ccs[k] = build_fixed_canvas_gpu(tr, sp, frames, ltx.canvas)
             else:
                 ccs[k] = fixed_canvas_layout(tr, sp, frame_hw, ltx.canvas)
-            outs[k] = ltx.restore_clip(tr, sp, ccs[k])
+            if getattr(ltx, "needs_pixels", True) and not getattr(tr, "fisheye", None):
+                lead = lead_canvas(prev, ccs[k], frames, ltx.canvas) if prev else None
+                outs[k] = ltx.restore_clip(tr, sp, ccs[k], lead)
+                if wts.get(sp[-1], 1.0) < 1.0:
+                    leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(ccs[k], outs[k])
+            else:
+                outs[k] = ltx.restore_clip(tr, sp, ccs[k])
+        for k in small:
+            leads.pop((group[k][1].track_id, group[k][2][0]), None)
         tstats["groups"][len(group)] = tstats["groups"].get(len(group), 0) + 1
         for (_, tr, sp, wts), cc, restored in zip(group, ccs, outs):
             while not err:
@@ -450,6 +472,8 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
                 if len(full) == B:
                     run_full()
             else:
+                if ltx is not None and any(j[1] is job[1] for j in full):
+                    run_full()
                 make_room(job[0])
                 run_group([job])
         if full and not err:

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.0
+
+Much less morphing: fixes for mosaics that sit close together, merge or split, and for kiyo-ltx's chunk seams.
+
+### Fixes
+
+- No more morphing on still shots where two mosaics sit close together: a weak box spanning both no longer splits the restoration in two
+- When two mosaics merge into one, or one separates into two, the restoration fades across over 12 frames where the two areas overlap, instead of switching in one frame
+- A mosaic the detector half-misses for a single frame no longer flashes back for that frame
+- kiyo-ltx: no more details drawn twice where its 3-second chunks overlap (an eye or a nail changing mid-blend); each chunk continues from the previous one
+
 ## 0.12.3
 
 ### Fixes
