@@ -33,7 +33,7 @@ class RemasterConfig:
     gap: int = 6
     min_length: int = 2
     qp: int = 14
-    bitrate_factor: float = 1.5
+    bitrate_factor: float = 1.0
     min_bitrate: int = 2_000_000
     max_bitrate: int = 50_000_000
     preset: str = "P7"
@@ -589,7 +589,8 @@ def _remaster_once(
     src_bitrate = input_bitrate
     if src_bitrate and scale_to:
         src_bitrate = src_bitrate * (scale_to[0] * scale_to[1]) / (height * int(info.get("width") or 1))
-    cap = int(min(max(bitrate_factor * src_bitrate, min_bitrate), max_bitrate)) if src_bitrate else None
+    floor = min_bitrate * frames.hw[0] * frames.hw[1] / (1920 * 1080)
+    cap = int(min(max(bitrate_factor * src_bitrate, floor), max_bitrate)) if src_bitrate else None
     if cap and cfg.codec == "hevc":
         cap = int(cap * HEVC_BITRATE_SHARE)
     logger.info(f"encode: source {(input_bitrate or 0) / 1e6:.2f} Mbps -> cap {cap / 1e6 if cap else None} Mbps")

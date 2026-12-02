@@ -309,3 +309,32 @@ def test_a_crash_while_confirming_never_rolls_back_to_a_partial_backup(tmp_path,
     for _ in range(launcher.TRIES + 1):
         assert launcher.apply_update(site) is None
     assert '"0.14.1"' in (site / "kukkiri" / "__init__.py").read_text()
+
+
+def test_a_locked_marker_leaves_the_update_unconfirmed_for_now(tmp_path, monkeypatch):
+    app = _install(tmp_path)
+    site = update.site_packages(app)
+    _staged(site)
+    assert _launcher().apply_update(site) == "0.14.1"
+
+    def locked(self, missing_ok=False):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(update.Path, "unlink", locked)
+    update.finish(app, "0.14.1")
+    monkeypatch.undo()
+    assert json.loads((site / update.MARKER).read_text())["state"] == "swapped"
+    update.finish(app, "0.14.1")
+    assert not (site / update.MARKER).exists() and not (site / update.OLD).exists()
+
+
+def test_a_rolled_back_package_is_removed_once_nothing_is_in_flight(tmp_path):
+    app = _install(tmp_path)
+    site = update.site_packages(app)
+    (site / update.ROLLED_BACK).mkdir()
+    (site / update.MARKER).write_text('{"state": "rolling_back", "version": "0.14.1"}')
+    update.finish(app, "0.14.0")
+    assert (site / update.ROLLED_BACK).exists()
+    (site / update.MARKER).unlink()
+    update.finish(app, "0.14.0")
+    assert not (site / update.ROLLED_BACK).exists()

@@ -1,8 +1,5 @@
-import os
 import subprocess
 import sys
-
-import pytest
 
 
 def _conf(env):
@@ -10,7 +7,6 @@ def _conf(env):
     return subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout.strip()
 
 
-@pytest.mark.skipif(os.name == "nt" or "microsoft" in os.uname().release.lower(), reason="not the default on Windows or WSL yet")
 def test_gc_threshold_is_the_default(monkeypatch):
     import os
 

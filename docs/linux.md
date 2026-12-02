@@ -72,6 +72,6 @@ before posting.
 
 ## GPU memory
 
-On Linux (not WSL) kukkiri sets `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.7`, so PyTorch hands unused
+kukkiri sets `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.7`, so PyTorch hands unused
 GPU memory back on long runs. Your own `PYTORCH_CUDA_ALLOC_CONF` replaces it (`backend:native` turns this default off).
 The log's setup line shows the value in use.

@@ -464,6 +464,13 @@ class MainWindow(QMainWindow):
             self._t(lambda text, i=self.codec.count() - 1: self.codec.setItemText(i, text), key)
         self.codec.setCurrentIndex(max(0, self.codec.findData(self.settings.value("codec", "h264"))))
         self.codec.currentIndexChanged.connect(lambda: self.settings.setValue("codec", self.codec.currentData()))
+        self.quality = QComboBox()
+        for key, value in (("Same as the source", "same"), ("Smaller files (a little softer)", "smaller"),
+                           ("Higher (bigger files)", "higher")):
+            self.quality.addItem(tr(key), value)
+            self._t(lambda text, i=self.quality.count() - 1: self.quality.setItemText(i, text), key)
+        self.quality.setCurrentIndex(max(0, self.quality.findData(self.settings.value("quality", "same"))))
+        self.quality.currentIndexChanged.connect(lambda: self.settings.setValue("quality", self.quality.currentData()))
         self.max_1080p = QCheckBox()
         self.skip_check = QCheckBox()
         self.keep_fps = QCheckBox()
@@ -511,7 +518,7 @@ class MainWindow(QMainWindow):
         for key, field in (("Model", self.model), ("Weights folder", self._with_browse(self.weights, "weights")),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
                            ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
-                           ("Video format", self.codec), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
+                           ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
                            ("", self.keep_fps),
@@ -538,6 +545,11 @@ class MainWindow(QMainWindow):
         self.folder_btn.clicked.connect(self._pick_folder)
         self.remove_btn = QPushButton()
         self.remove_btn.clicked.connect(self._remove_selected)
+        self.up_btn, self.down_btn = QToolButton(), QToolButton()
+        self.up_btn.setText("▲")
+        self.down_btn.setText("▼")
+        self.up_btn.clicked.connect(lambda: self._move_selected(-1))
+        self.down_btn.clicked.connect(lambda: self._move_selected(1))
         self.advanced_btn = QPushButton()
         self.advanced_btn.setFlat(True)
         self.advanced_btn.setCheckable(True)
@@ -560,7 +572,7 @@ class MainWindow(QMainWindow):
         self.watch_btn.clicked.connect(lambda: self._watch(self.current))
         self.watch_btn.setEnabled(False)
         buttons = QHBoxLayout()
-        for b in (self.add_btn, self.folder_btn, self.remove_btn, self.advanced_btn):
+        for b in (self.add_btn, self.folder_btn, self.remove_btn, self.up_btn, self.down_btn, self.advanced_btn):
             buttons.addWidget(b)
         buttons.addStretch(1)
         for b in (self.previews, self.watch_btn, self.run_btn, self.pause_btn, self.cancel_btn):
@@ -589,6 +601,7 @@ class MainWindow(QMainWindow):
 
         for setter, key in ((self.check_btn.setText, "System check"), (self.add_btn.setText, "Add videos"),
                             (self.folder_btn.setText, "Add folder"), (self.remove_btn.setText, "Remove"),
+                            (self.up_btn.setToolTip, "Move up"), (self.down_btn.setToolTip, "Move down"),
                             (self.advanced_btn.setText, "Advanced"),
                             (self.previews.setText, "Before/after previews"),
                             (self.run_btn.setText, "Start"), (self.cancel_btn.setText, "Stop"),
@@ -974,11 +987,7 @@ class MainWindow(QMainWindow):
             self.table.insertRow(r)
             for c, text in enumerate([path.name, "", _section_text(job), tr(job.status), "", "", ""]):
                 self.table.setItem(r, c, QTableWidgetItem(text))
-            trim = QToolButton()
-            trim.setText("✂")
-            trim.setToolTip(tr("Restore only part of this video"))
-            trim.clicked.connect(lambda _=False, j=job: self._edit_section(j))
-            self.table.setCellWidget(r, _TRIM, trim)
+            self._trim_button(r, job)
             bar = QProgressBar()
             bar.setRange(0, 1000)
             bar.setTextVisible(False)
@@ -1019,6 +1028,44 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, e):
         self.add_files([u.toLocalFile() for u in e.mimeData().urls()])
+
+    def _trim_button(self, row: int, job: Job) -> None:
+        trim = QToolButton()
+        trim.setText("✂")
+        trim.setToolTip(tr("Restore only part of this video"))
+        trim.clicked.connect(lambda _=False, j=job: self._edit_section(j))
+        trim.setEnabled(job.status == "Waiting")
+        self.table.setCellWidget(row, _TRIM, trim)
+
+    def _move_selected(self, step: int) -> None:
+        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=step > 0)
+        if not rows or not 0 <= rows[0] + step < len(self.jobs):
+            return
+        for r in rows:
+            self._swap_rows(r, r + step)
+        self.table.clearSelection()
+        mode = self.table.selectionMode()
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        for r in rows:
+            self.table.selectRow(r + step)
+        self.table.setSelectionMode(mode)
+
+    def _swap_rows(self, a: int, b: int) -> None:
+        self.jobs[a], self.jobs[b] = self.jobs[b], self.jobs[a]
+        for c in range(len(COLS)):
+            if c in (_TRIM, _PROGRESS):
+                continue
+            item_a, item_b = self.table.takeItem(a, c), self.table.takeItem(b, c)
+            self.table.setItem(a, c, item_b)
+            self.table.setItem(b, c, item_a)
+        bar_a, bar_b = self.table.cellWidget(a, _PROGRESS), self.table.cellWidget(b, _PROGRESS)
+        value_a, value_b = bar_a.value(), bar_b.value()
+        for bar, value in ((bar_a, value_b), (bar_b, value_a)):
+            bar.reset() if value < bar.minimum() else bar.setValue(value)
+        self._trim_button(a, self.jobs[a])
+        self._trim_button(b, self.jobs[b])
+        if self.current in (a, b):
+            self.current = b if self.current == a else a
 
     def _remove_selected(self) -> None:
         import shutil
@@ -1109,6 +1156,8 @@ class MainWindow(QMainWindow):
         args += self._gpu_args()
         if self.codec.currentData() != "h264":
             args += ["--codec", self.codec.currentData()]
+        if self.quality.currentData() != "same":
+            args += ["--quality", self.quality.currentData()]
         for flag, box in (("--gpu-memory", self.gpu_memory), ("--ram", self.ram_limit), ("--gpu-time", self.gpu_time)):
             if box.currentData() and not (MAC and flag != "--ram"):
                 args += [flag, box.currentData()]

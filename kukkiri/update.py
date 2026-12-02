@@ -20,6 +20,7 @@ RUNTIME_FILE = "runtime.txt"
 STAGED, OLD, MARKER = "kukkiri.new", "kukkiri.old", "kukkiri-update.json"
 OLD_INFO = "kukkiri-dist-info.old"
 FAILED = "kukkiri-update-failed.json"
+ROLLED_BACK = "kukkiri.failed"
 _RUNTIME_ASSET = re.compile(r"^runtime-(?P<v>[^-]+)-(?P<fp>[0-9a-f]{16,64})\.txt$")
 
 
@@ -153,8 +154,13 @@ def finish(app: Path, running: str) -> None:
     try:
         m = json.loads((site / MARKER).read_text())
     except (OSError, ValueError):
+        if not (site / MARKER).exists():
+            shutil.rmtree(site / ROLLED_BACK, ignore_errors=True)
         return
     if m.get("state") == "swapped" and m.get("version") == running:
-        (site / MARKER).unlink()
+        try:
+            (site / MARKER).unlink()
+        except OSError:
+            return
         shutil.rmtree(site / OLD, ignore_errors=True)
         shutil.rmtree(site / OLD_INFO, ignore_errors=True)

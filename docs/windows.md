@@ -83,6 +83,7 @@ will restore. A row can be changed until it starts.
 - **Limit to 1080p:** restores 4K and other large videos at 1080p, which is much faster and gives smaller files.
 - **VR video:** for side-by-side 180° VR videos (experimental).
 - **Video format:** H.264 plays everywhere; HEVC is about a third smaller at the same quality.
+- **Output quality:** Same as the source (the default) keeps files about the source's size; Smaller files are about 0.7x and a little softer; Higher is about 1.5x.
 - **Restore even if a video looks uncensored:** skips the check described under Restore, for a video it skipped by
   mistake.
 - **Keep 60 fps videos at their full frame rate:** kiyo-ltx restores videos above 30 fps at 30 fps by default, which
@@ -176,6 +177,9 @@ wrong.
   [nvidia.com/drivers](https://www.nvidia.com/drivers) and restart.
 - **"(GPU) is not supported":** kukkiri needs a GTX 16-series / RTX 20-series or newer card.
 - **The first video sits at Starting for a long time:** that is the one-time GPU preparation described above.
+- **GPU memory:** kukkiri sets `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.7` so PyTorch hands unused GPU
+  memory back on long runs. To turn it off, run `setx PYTORCH_CUDA_ALLOC_CONF backend:native` in a Command Prompt and
+  restart kukkiri (`setx PYTORCH_CUDA_ALLOC_CONF ""` undoes it).
 - Anything else: click **Save log** (above the Log panel) and include the log when you
   [report an issue](https://github.com/treehog2/kukkiri/issues).
   Every run also keeps a log file in `%LOCALAPPDATA%\kukkiri\logs`. kukkiri replaces your user folder, video names and

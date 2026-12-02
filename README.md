@@ -112,6 +112,7 @@ twice the output's size on the output's disk.
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
 | `--vr sbs` | side-by-side 180° VR video ([details](docs/vr.md)) |
 | `--codec hevc` | HEVC output: about a third smaller at the same quality (`h264`, the default, plays everywhere) |
+| `--quality smaller` / `higher` | Output size and quality: `same` (the default) is about the source's bitrate, `smaller` about 0.7x (a little softer), `higher` about 1.5x |
 | `--gpu 1` | restore on another NVIDIA GPU (numbered as `nvidia-smi` lists them) |
 | `--gpus 0,1` / `all` | split each video across several NVIDIA GPUs |
 | `--restart` | start an interrupted restore over instead of resuming it |

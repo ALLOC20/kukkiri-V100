@@ -17,6 +17,7 @@ from kukkiri.weights import MODELS
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".wmv", ".ts", ".m2ts", ".mpg", ".mpeg", ".m4v", ".webm", ".flv"}
 SENSITIVITY = {"normal": 1.0, "high": 0.6, "low": 1.4}
 RESTORE_SENSITIVITY = {**SENSITIVITY, "high": 0.8}
+QUALITY = {"same": 1.0, "smaller": 0.7, "higher": 1.5}
 ADD_MOSAIC_THRESHOLD = 0.25
 LTX_MIN_VRAM_GB = 7.5
 LTX_VR_MIN_VRAM_GB = 30
@@ -414,7 +415,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          max_pixels=1920 * 1088 if args.max_1080p or small else None,
                          threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
                          ltx=is_ltx(version), max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
-                         vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec)
+                         vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
+                         bitrate_factor=QUALITY[getattr(args, "quality", "same")])
     if cfg.ltx and not cfg.full_frame and pick() is Device.CUDA:
         print(_ltx_mode_line(Path(src), cfg), file=sys.stderr)
     existed = Path(dst).exists()
@@ -702,6 +704,8 @@ def main(argv: list[str] | None = None) -> None:
                    "each eye)")
     r.add_argument("--codec", choices=["h264", "hevc"], default="h264", help="output video: h264 (plays everywhere, "
                    "default) or hevc (about a third smaller at the same quality; needs a newer player)")
+    r.add_argument("--quality", choices=list(QUALITY), default="same", help="output size and quality: same (about the "
+                   "source's bitrate, default), smaller (about 0.7x, a little softer) or higher (about 1.5x)")
     r.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
     r.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
     r.add_argument("--gpus", help="restore each video split across these NVIDIA GPUs at once, e.g. 0,1 or all; an "

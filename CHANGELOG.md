@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.1
+
+### New
+
+- Move videos up and down the queue (▲ ▼ next to Remove): the queue restores from the top
+- Output quality in Advanced (`--quality` on the command line): same as the source (default), smaller files, or higher
+
+### Fixes
+
+- Windows: PyTorch hands unused GPU memory back on long runs, as on Linux (about 9 % faster for kiyo-v4 at 4K in our test)
+- Restored videos come out about the size of the source (they were 1.5x larger, and up to 2x on low-bitrate videos such as 540p)
+
 ## 0.14.0
 
 ### New
