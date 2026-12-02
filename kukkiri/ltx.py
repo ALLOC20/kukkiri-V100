@@ -67,6 +67,11 @@ def _pin_budget() -> int:
             _PIN.append(1 << 62)
         else:
             _PIN.append(max(0, min(avail - 8 * 2**30, total // 2)))
+        from kukkiri import limits
+
+        cap = limits.ram_pin_budget()
+        if cap is not None and not env:
+            _PIN[0] = min(_PIN[0], cap)
     return _PIN[0]
 
 
@@ -83,8 +88,13 @@ class _HostPark:
         if not self.pin:
             return t
         if health.pinned["bytes"] + t.nbytes > _pin_budget():
-            health.pinned["refused"] = ("Low RAM mode" if os.environ.get("KUKKIRI_LOW_RAM") == "1" else "KUKKIRI_PIN_GB") + \
-                ": the rest in ordinary RAM"
+            if os.environ.get("KUKKIRI_LOW_RAM") == "1":
+                why = "Low RAM mode"
+            elif os.environ.get("KUKKIRI_PIN_GB"):
+                why = "KUKKIRI_PIN_GB"
+            else:
+                why = "RAM limit"
+            health.pinned["refused"] = f"{why}: the rest in ordinary RAM"
             return t
         try:
             if self.reserve is None:
@@ -301,6 +311,15 @@ class LtxRestorer:
 
     @torch.inference_mode()
     def restore_canvas(self, crops, lead=None) -> np.ndarray:
+        from kukkiri import limits
+
+        token = None if getattr(self, "_warming", False) else limits.begin()
+        try:
+            return self._restore_canvas(crops, lead)
+        finally:
+            limits.end(token)
+
+    def _restore_canvas(self, crops, lead=None) -> np.ndarray:
         from ltx_core.components.diffusion_steps import EulerDiffusionStep
         from ltx_core.components.noisers import GaussianNoiser
         from ltx_core.components.patchifiers import VideoLatentPatchifier

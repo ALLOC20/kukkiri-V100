@@ -11,7 +11,7 @@ kukkiri restore input.mp4 --model kiyo-ltx-v1
 
 - A GPU with at least **8 GB** of memory. Below 32 GB it keeps part of the model in system memory and streams it to
   the GPU as needed: the same result, but slower (about 1.5x on a 24 GB card, 1.75x on 16 GB, in our tests). Below
-  15 GB it also runs in three passes (find the mosaics, restore the large ones with LTX, then the small ones and the
+  15 GB (20 GB for video above 1080p) it also runs in three passes (find the mosaics, restore the large ones with LTX, then the small ones and the
   video), so the models are never on the GPU together; it needs about 8 GB free, so close other GPU programs on an
   8 GB card. It stops with a message on less than 7.5 GB.
 - System memory (RAM): **32 GB recommended** on Windows with a GPU under 32 GB. With less than 24 GB of RAM there it

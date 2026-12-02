@@ -3,15 +3,6 @@ import pytest
 gui = pytest.importorskip("kukkiri.gui")
 
 
-def test_only_minor_and_major_releases_prompt():
-    assert gui.worth_updating("v0.7.0", "0.6.2")
-    assert gui.worth_updating("v1.0.0", "0.9.4")
-    assert not gui.worth_updating("v0.6.3", "0.6.2")
-    assert not gui.worth_updating("v0.7.0", "0.7.0")
-    assert not gui.worth_updating("v0.6.9", "0.7.0")
-    assert not gui.worth_updating("v0.7.0", "0.0.0.dev0")
-
-
 def test_a_warning_run_on_after_progress_is_its_own_line():
     line = "preparing:   0.0%   [2026-11-24 14:33:04] [WARNING] rf-detr - Using patch size 12 instead of 14"
     assert gui.split_progress(line) == ["preparing:   0.0%", "[2026-11-24 14:33:04] [WARNING] rf-detr - Using patch size 12 instead of 14"]

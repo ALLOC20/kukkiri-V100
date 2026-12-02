@@ -51,11 +51,12 @@ $nodeps = @("torch_tensorrt==2.14.0+cu130", "dllist==2.0.0", "psutil==7.2.2", "t
             # Lightricks' LTX-2 packages at a fixed commit; their published pins are older than the versions above
             "ltx-core @ https://github.com/Lightricks/LTX-2/archive/f0f2f8607189c78a72420b2b63cb1975b5eca179.zip#subdirectory=packages/ltx-core",
             "ltx-pipelines @ https://github.com/Lightricks/LTX-2/archive/f0f2f8607189c78a72420b2b63cb1975b5eca179.zip#subdirectory=packages/ltx-pipelines")
-& python -m pip wheel --wheel-dir $wh @idx @pins
+$cons = @("-c", (Join-Path $PSScriptRoot "constraints.txt"))  # every package at a fixed version: the runtime fingerprint
+& python -m pip wheel --wheel-dir $wh @idx @cons @pins
 if ($LASTEXITCODE) { throw "fetching wheels failed" }
 & python -m pip wheel --no-deps --wheel-dir $wh @idx @nodeps .
 if ($LASTEXITCODE) { throw "fetching no-deps wheels failed" }
-& $py @pip --no-index --find-links $wh @pins
+& $py @pip --no-index --find-links $wh @cons @pins
 if ($LASTEXITCODE) { throw "dependency install failed" }
 & $py @pip --no-index --find-links $wh --no-deps torch_tensorrt dllist psutil torchaudio ltx-core ltx-pipelines kukkiri
 if ($LASTEXITCODE) { throw "kukkiri install failed" }

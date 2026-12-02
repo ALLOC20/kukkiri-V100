@@ -1,0 +1,160 @@
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from kukkiri.constants import HF_REPO, PUBLIC_REPO
+
+LATEST_URL = f"https://api.github.com/repos/{PUBLIC_REPO}/releases/latest"
+URL_ENV = "KUKKIRI_UPDATE_URL"
+RUNTIME_FILE = "runtime.txt"
+STAGED, OLD, MARKER = "kukkiri.new", "kukkiri.old", "kukkiri-update.json"
+OLD_INFO = "kukkiri-dist-info.old"
+FAILED = "kukkiri-update-failed.json"
+_RUNTIME_ASSET = re.compile(r"^runtime-(?P<v>[^-]+)-(?P<fp>[0-9a-f]{16,64})\.txt$")
+
+
+@dataclass
+class Release:
+    version: str
+    notes: str
+    page: str
+    wheel_url: str | None = None
+    wheel_sha256: str | None = None
+    runtime: str | None = None
+    setup_url: str | None = None
+    setup_sha256: str | None = None
+
+
+def latest_url() -> str:
+    return os.environ.get(URL_ENV) or LATEST_URL
+
+
+def parse(api: dict) -> Release | None:
+    tag = str(api.get("tag_name") or "")
+    if not re.fullmatch(r"v?\d+\.\d+\.\d+", tag):
+        return None
+    v = tag.lstrip("v")
+    rel = Release(v, str(api.get("body") or ""), str(api.get("html_url") or ""),
+                  setup_url=f"https://huggingface.co/{HF_REPO}/resolve/main/windows/kukkiri-setup-{v}.exe")
+    for a in api.get("assets") or []:
+        name, digest = str(a.get("name") or ""), str(a.get("digest") or "")
+        sha = digest[len("sha256:"):] if digest.startswith("sha256:") else None
+        if name == f"kukkiri-{v}-py3-none-any.whl":
+            rel.wheel_url, rel.wheel_sha256 = a.get("browser_download_url"), sha
+        elif (m := _RUNTIME_ASSET.match(name)) and m["v"] == v:
+            rel.runtime = m["fp"]
+        elif name == f"kukkiri-setup-{v}.sha256":
+            rel.setup_sha256 = a.get("browser_download_url")
+    return rel
+
+
+def newer(version: str, installed: str) -> bool:
+    def parts(v: str):
+        return tuple(int(x) for x in v.lstrip("v").split("."))
+
+    try:
+        return parts(version) > parts(installed)
+    except ValueError:
+        return False
+
+
+def install_dir() -> Path | None:
+    app = Path(sys.executable).resolve().parent
+    return app if sys.platform == "win32" and (app / "kukkiri-gui.pyw").exists() else None
+
+
+def site_packages(app: Path) -> Path:
+    return app / "Lib" / "site-packages"
+
+
+def installed_runtime(app: Path) -> str | None:
+    try:
+        return (app / RUNTIME_FILE).read_text().strip() or None
+    except OSError:
+        return None
+
+
+def kind(rel: Release, app: Path | None) -> str:
+    if app is None:
+        return "manual"
+    here = installed_runtime(app)
+    if here and rel.runtime == here and rel.wheel_url and rel.wheel_sha256:
+        return "code"
+    return "full"
+
+
+def failed(app: Path) -> set[str]:
+    try:
+        return set(json.loads((site_packages(app) / FAILED).read_text()))
+    except (OSError, ValueError):
+        return set()
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class UpdateError(RuntimeError):
+    pass
+
+
+def stage(wheel: Path, rel: Release, app: Path, python: Path | None = None) -> None:
+    if not rel.wheel_sha256 or sha256(wheel) != rel.wheel_sha256:
+        raise UpdateError("the download does not match the release (checksum)")
+    site = site_packages(app)
+    tmp = app / "update-staging"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        with zipfile.ZipFile(wheel) as z:
+            names = [n for n in z.namelist() if n.startswith("kukkiri/") or re.match(r"kukkiri-[^/]+\.dist-info/", n)]
+            if not any(n == "kukkiri/__init__.py" for n in names):
+                raise UpdateError("the download is not a kukkiri package")
+            for n in names:
+                if ".." in Path(n).parts:
+                    raise UpdateError("the download has unexpected paths")
+                z.extract(n, tmp)
+        info = next(tmp.glob("kukkiri-*.dist-info"), None)
+        code = (f"import sys; sys.path.insert(0, {str(tmp)!r}); import kukkiri, kukkiri.gui; "
+                f"sys.exit(0 if kukkiri.__version__ == {rel.version!r} else 3)")
+        r = subprocess.run([str(python or app / "python.exe"), "-c", code], capture_output=True, text=True, timeout=300,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0:
+            raise UpdateError(f"the new version does not start here: {(r.stderr or '').strip()[-300:]}")
+        for leftover in (site / STAGED, site / MARKER):
+            shutil.rmtree(leftover, ignore_errors=True) if leftover.is_dir() else leftover.unlink(missing_ok=True)
+        (tmp / "kukkiri").replace(site / STAGED)
+        dist = None
+        if info is not None:
+            dist = info.name
+            shutil.rmtree(site / (dist + ".new"), ignore_errors=True)
+            info.replace(site / (dist + ".new"))
+        (site / MARKER).write_text(json.dumps({"version": rel.version, "dist_info": dist, "state": "staged"}))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def finish(app: Path, running: str) -> None:
+    site = site_packages(app)
+    try:
+        m = json.loads((site / MARKER).read_text())
+    except (OSError, ValueError):
+        return
+    if m.get("state") == "swapped" and m.get("version") == running:
+        (site / MARKER).unlink()
+        shutil.rmtree(site / OLD, ignore_errors=True)
+        shutil.rmtree(site / OLD_INFO, ignore_errors=True)

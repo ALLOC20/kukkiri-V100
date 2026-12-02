@@ -32,6 +32,7 @@ class FfmpegFrameStore(SharedFrameStore):
         self._cv = threading.Condition()
         self._head = self._low = self.decoded = 0
         self._done = False
+        self._stopped = False
 
     def _batches(self):
         h, w = self._src_hw
@@ -79,8 +80,10 @@ class FfmpegFrameStore(SharedFrameStore):
                 if not keep:
                     continue
                 with self._cv:
-                    while self._head - self._low > self.max_window:
+                    while self._head - self._low > self.max_window and not self._stopped:
                         self._cv.wait(timeout=0.5)
+                if self._stopped:
+                    return
                 out = [torch.from_numpy(batch[k].copy()) for k in keep]
                 if self.scale_to is not None:
                     out = [F.interpolate(t[None].permute(0, 3, 1, 2).float(), size=self.scale_to, mode="area").round().clamp(0, 255)

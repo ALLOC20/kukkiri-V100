@@ -267,6 +267,7 @@ class SharedFrameStore:
         self._head = 0
         self._low = 0
         self._done = False
+        self._stopped = False
         self.decoded = 0
 
     def __len__(self) -> int:
@@ -276,8 +277,10 @@ class SharedFrameStore:
         try:
             while True:
                 with self._cv:
-                    while self._head - self._low > self.max_window:
+                    while self._head - self._low > self.max_window and not self._stopped:
                         self._cv.wait(timeout=0.5)
+                if self._stopped:
+                    return
                 want = self.batch if self._end is None else min(self.batch, self._end - self._src)
                 if want <= 0:
                     return
@@ -315,6 +318,11 @@ class SharedFrameStore:
         with self._cv:
             self._buf.pop(i, None)
             self._low = max(self._low, i + 1)
+            self._cv.notify_all()
+
+    def stop(self) -> None:
+        with self._cv:
+            self._stopped = True
             self._cv.notify_all()
 
 

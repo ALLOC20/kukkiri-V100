@@ -34,14 +34,14 @@ def _cut_within(src: Path, target: int, reach: int, n_frames: int, cut_tv: float
         return None
     frames = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0, min_window=64, start=a, end=b)
     first = -(-a // stride) * stride
-    cuts, prev, i = [], None, 0
+    cuts, prev, i, batch = [], None, 0, None
     for batch in frames.iter_batches():
         flags, prev = _cut_flags(batch, prev, cut_tv)
         cuts += [first + (i + k) * stride for k, f in enumerate(flags) if f and i + k > 0]
         for k in range(len(batch)):
             frames.release(i + k)
         i += len(batch)
-    del frames
+    del frames, batch, prev
     torch.cuda.empty_cache()
     return min(cuts, key=lambda c: abs(c - target)) if cuts else None
 
@@ -504,6 +504,10 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             start[0] = got if start[0] is None else start[0]
             if first is None and got > start[0]:
                 first = (time.time(), got)
+            if first and recent and time.time() - recent[-1][0] > 120:
+                gap = time.time() - recent[-1][0]
+                first = (first[0] + gap, first[1])
+                recent[:] = [(t + gap, g) for t, g in recent]
             now = time.time()
             rate = (got - first[1]) / max(now - first[0], 1e-3) if first and got - first[1] >= 32 else 0
             if recent and got < recent[-1][1]:

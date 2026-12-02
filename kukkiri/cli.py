@@ -60,7 +60,7 @@ def _windows_nvidia_adapters() -> list[tuple[str, float]] | None:
     return found
 
 
-def _setup_line(model: str, ltx: bool) -> str:
+def _setup_line(model: str) -> str:
     import platform
 
     import torch
@@ -84,15 +84,6 @@ def _setup_line(model: str, ltx: bool) -> str:
         parts.append(f"{ram:.0f} GB RAM")
     if pick() is Device.CUDA and half_broken():
         parts.append("kiyo in full precision (half precision gives black areas on this GPU)")
-    if ltx and pick() is Device.CUDA:
-        from kukkiri.remaster import _ltx_resident_blocks, _ltx_staged
-
-        if _ltx_staged():
-            parts.append("kiyo-ltx in passes (detect, LTX, then kiyo)")
-        else:
-            keep = _ltx_resident_blocks()
-            parts.append("kiyo-ltx in one pass, " + ("the whole model on the GPU" if keep is None else
-                                                     f"{keep} of 48 model blocks on the GPU, the rest streamed from RAM"))
     knobs = [f"{k}=" + ("<path>" if "/" in v or "\\" in v else v)
              for k, v in sorted(os.environ.items()) if k.startswith("KUKKIRI_") and k != "KUKKIRI_COORDINATOR_PID"]
     alloc = os.environ.get("PYTORCH_CUDA_ALLOC_CONF") or os.environ.get("PYTORCH_ALLOC_CONF")
@@ -122,6 +113,21 @@ def _package_versions() -> str:
             pass
         out.append(f"{name} {v}")
     return "packages " + " ".join(out)
+
+
+def _ltx_mode_line(src: Path, cfg) -> str:
+    from kukkiri.remaster import _above_1080p, _ltx_resident_blocks, _ltx_staged
+    from kukkiri.video_io import probe
+
+    try:
+        big = _above_1080p(probe(src), cfg)
+    except Exception:
+        big = False
+    if _ltx_staged(big):
+        return "kiyo-ltx in passes (detect, LTX, then kiyo)"
+    keep = _ltx_resident_blocks()
+    return "kiyo-ltx in one pass, " + ("the whole model on the GPU" if keep is None else
+                                       f"{keep} of 48 model blocks on the GPU, the rest streamed from RAM")
 
 
 def _input_line(src: Path, dst: Path) -> str:
@@ -230,7 +236,19 @@ def _restore(args) -> int:
         return 1
     if getattr(args, "low_ram", False):
         os.environ["KUKKIRI_LOW_RAM"] = "1"
-    print(_setup_line(args.model, is_ltx(version)), file=sys.stderr)
+    from kukkiri import limits
+
+    for flag, env, low in (("gpu_memory", limits.GPU_MEMORY_ENV, limits.MIN_GPU_MEMORY_GB),
+                           ("ram", limits.RAM_ENV, limits.MIN_RAM_GB), ("gpu_time", limits.GPU_TIME_ENV, limits.MIN_GPU_TIME)):
+        value = getattr(args, flag, None)
+        if value is not None:
+            if value < low or (flag == "gpu_time" and value > 100):
+                print(f"error: --{flag.replace('_', '-')} must be {low:g} or more" + (" and at most 100" if flag == "gpu_time" else ""),
+                      file=sys.stderr)
+                return 1
+            os.environ[env] = f"{value:g}"
+    limits.apply()
+    print(_setup_line(args.model), file=sys.stderr)
     from kukkiri.remaster import sweep_stale_work
 
     sweep_stale_work()
@@ -389,11 +407,16 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     from kukkiri.weights import detector_size, is_ltx, version_of
 
     version = version_of(args.model)
+    small = not args.max_1080p and _small_gpus(args)
+    if small:
+        print("videos above 1080p are restored at 1080p on GPUs under 8 GB", file=sys.stderr)
     cfg = RemasterConfig(detector_size=detector_size(version),
-                         max_pixels=1920 * 1088 if args.max_1080p else None,
+                         max_pixels=1920 * 1088 if args.max_1080p or small else None,
                          threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
                          ltx=is_ltx(version), max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec)
+    if cfg.ltx and not cfg.full_frame and pick() is Device.CUDA:
+        print(_ltx_mode_line(Path(src), cfg), file=sys.stderr)
     existed = Path(dst).exists()
     gpus = _split_gpus(args, src, dst, cfg)
     if gpus:
@@ -407,6 +430,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     from kukkiri.mux import partial_path
 
     print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
+    _RAN[0] = True
     try:
         r = remaster(src, dst, weights, config=cfg, threshold=args.threshold, ffmpeg=args.ffmpeg, progress=progress)
     except BaseException as e:
@@ -448,16 +472,17 @@ def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
         return _parse_gpus(spec)
     if os.environ.get("KUKKIRI_SPLIT") == "0" or pick() is not Device.CUDA:
         return None
-    if cfg.ltx:
-        from kukkiri.remaster import _ltx_staged
+    from kukkiri.video_io import probe
 
-        if _ltx_staged():
+    info = probe(src)
+    if cfg.ltx:
+        from kukkiri.remaster import _above_1080p, _ltx_staged
+
+        if _ltx_staged(_above_1080p(info, cfg)):
             return None
     if job_dir(dst).exists() and not getattr(args, "restart", False):
         return [args.gpu]
-    from kukkiri.video_io import probe
-
-    return [args.gpu] if float(probe(src).get("duration") or 0) >= SPLIT_FROM_MIN * 60 else None
+    return [args.gpu] if float(info.get("duration") or 0) >= SPLIT_FROM_MIN * 60 else None
 
 
 def _parse_gpus(spec: str) -> list[int]:
@@ -480,6 +505,11 @@ def _explain(e: BaseException) -> str | None:
 
     text = f"{type(e).__name__}: {e}"
     if isinstance(e, torch.OutOfMemoryError) or "OutOfMemoryError" in text or "CUDA out of memory" in text:
+        from kukkiri import limits
+
+        if limits.gpu_gb(1e9) < 1e9:
+            return (f"the GPU ran out of memory within the {limits.gpu_gb(1e9):g} GB limit (Resource use: GPU memory). "
+                    "Raise the limit, turn on 'Limit to 1080p' for 4K videos, or restore a shorter section. " + _SEND_LOG)
         return ("the GPU ran out of memory. Close other programs that use the GPU (games, video players, browsers "
                 "playing video), turn on 'Limit to 1080p' for 4K videos, or restore a shorter section. " + _SEND_LOG)
     low_ram = ""
@@ -609,6 +639,28 @@ def _nvidia_gpu_count() -> int | None:
     return sum(line.startswith("GPU ") for line in out.stdout.splitlines()) if out.returncode == 0 else None
 
 
+def _small_gpus(args) -> bool:
+    from kukkiri.remaster import _small_card
+
+    if not getattr(args, "gpus", None):
+        return _small_card()
+    import subprocess
+
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=20)
+        mib = [float(x) for x in out.stdout.split()] if out.returncode == 0 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        mib = []
+    gpus = _parse_gpus(args.gpus)
+    if not mib or any(g >= len(mib) for g in gpus):
+        return _small_card()
+    return any(mib[g] < 7.5 * 1024 for g in gpus)
+
+
+_RAN = [False]
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="kukkiri", description="Restore mosaic-censored video, or add mosaics.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -631,6 +683,12 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
     r.add_argument("--low-ram", action="store_true", help=argparse.SUPPRESS)
+    r.add_argument("--gpu-memory", type=float, metavar="GB", help="the most GPU memory kukkiri aims to use (8 or more), to "
+                   "leave room for other programs; less is slower")
+    r.add_argument("--ram", type=float, metavar="GB", help="the most system memory kukkiri aims to use (16 or more); "
+                   "less is slower")
+    r.add_argument("--gpu-time", type=float, metavar="PERCENT", help="the share of the GPU's time kukkiri takes (10 "
+                   "to 100, default 100): it rests in between so other programs stay smooth; slower")
     r.add_argument("--keep-fps", action="store_true", help="kiyo-ltx: keep sources above 30 fps at their full frame "
                    "rate (about twice as slow; by default they are restored at 30 fps)")
     r.add_argument("--full-frame", action="store_true", help="kiyo-ltx: redraw the whole picture instead of finding the "
@@ -709,7 +767,10 @@ def main(argv: list[str] | None = None) -> None:
     except (AttributeError, ValueError, OSError):
         pass
     if args.cmd == "_parts":
+        from kukkiri import limits
         from kukkiri.split import run_parts
+
+        limits.apply()
 
         logging.basicConfig(level=logging.WARNING, format="%(name)s: %(message)s")
         try:
@@ -770,4 +831,11 @@ def main(argv: list[str] | None = None) -> None:
 
         end_log()
         os._exit(130 if isinstance(e, KeyboardInterrupt) else 1)
+    if rc and _RAN[0]:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        from kukkiri.health import end_log
+
+        end_log()
+        os._exit(rc)
     sys.exit(rc)

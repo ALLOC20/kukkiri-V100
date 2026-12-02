@@ -6,7 +6,7 @@ install anything else apart from an up-to-date NVIDIA driver.
 ## Requirements
 
 - Windows 10 or 11, 64-bit
-- An NVIDIA GTX 16-series / RTX 20-series or newer GPU, with driver 580 or newer
+- An NVIDIA GTX 16-series / RTX 20-series or newer GPU with 6 GB of memory or more, and driver 580 or newer
   ([nvidia.com/drivers](https://www.nvidia.com/drivers))
 - About 6 GB of free disk space for kukkiri and kiyo-v4, or about 20 GB with kiyo-ltx, plus room for the restored videos
 - For kiyo-ltx on a GPU with less than 32 GB of memory: 32 GB of RAM recommended (16 GB can work, slowly, with other programs closed)
@@ -133,7 +133,7 @@ watermark in the top right corner and have no sound, ready to share. The restore
 
 **Watch** plays the video being restored while it is restored: it opens in VLC and keeps playing as the restore goes
 on (double-clicking the row does the same). Without VLC installed, kukkiri says where to get it. With kiyo-ltx on a
-GPU with less than 15 GB of memory, the video is restored in three passes and only written in the last one, so Watch
+GPU with less than 15 GB of memory (20 GB for videos above 1080p), the video is restored in three passes and only written in the last one, so Watch
 turns on near the end of each video there.
 
 **Stop** ends the video being restored and pauses the queue; its row says **Stopped** and the rest of the queue stays

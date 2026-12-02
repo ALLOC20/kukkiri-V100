@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -182,16 +183,6 @@ class SectionDialog(QDialog):
             self.error.setText(tr("Times are seconds, mm:ss or hh:mm:ss."))
             return
         self.accept()
-
-
-def worth_updating(tag: str, installed: str) -> bool:
-    def parts(v):
-        return tuple(int(x) for x in v.lstrip("v").split("+")[0].split("."))[:2]
-
-    try:
-        return parts(tag) > parts(installed)
-    except ValueError:
-        return False
 
 
 def support_links() -> list[tuple[str, str]]:
@@ -355,6 +346,7 @@ def _default_model(vr: bool, gpus: list[tuple[int, str, float]], gpu: int) -> st
 
 
 STAGED_LTX_GB = 15
+STAGED_LTX_BIG_GB = 20
 
 
 def find_player() -> list[str] | None:
@@ -481,6 +473,40 @@ class MainWindow(QMainWindow):
         self._t(self.max_1080p.setText, "Limit to 1080p (faster for 4K videos)")
         self._t(self.skip_check.setText, "Restore even if a video looks uncensored")
         self._t(self.keep_fps.setText, "Keep 60 fps videos at their full frame rate (kiyo-ltx, about twice as slow)")
+        from kukkiri.health import ram_bytes
+
+        card_gb = max((gb for _, _, gb in self.gpus), default=0.0)
+        pc_gb = (ram_bytes()[1] or 0) / 2**30
+        self.gpu_memory, self.ram_limit, self.gpu_time = QComboBox(), QComboBox(), QComboBox()
+        for box, key, default, values, unit in ((self.gpu_memory, "gpu_memory", "All (default)",
+                                                 [v for v in (8, 12, 16, 24, 32, 48) if v < card_gb - 0.5], "GB"),
+                                                (self.ram_limit, "ram_limit", "All (default)",
+                                                 [v for v in (16, 24, 32, 48, 64) if v < pc_gb - 0.5], "GB"),
+                                                (self.gpu_time, "gpu_time", "100% (default)", [75, 50, 25], "%")):
+            box.addItem(tr(default), "")
+            self._t(lambda text, b=box: b.setItemText(0, text), default)
+            for v in values:
+                box.addItem(f"{v} GB" if unit == "GB" else f"{v}%", str(v))
+            box.setCurrentIndex(max(0, box.findData(self.settings.value(key, ""))))
+            box.currentIndexChanged.connect(lambda _i, b=box, k=key: self.settings.setValue(k, b.currentData()))
+        self._t(self.gpu_memory.setToolTip, "The most graphics memory kukkiri aims to use. Lower it to leave room for games or other apps. kiyo-ltx needs at least 8 GB and gets slower with less.")
+        self._t(self.ram_limit.setToolTip, "The most system memory kukkiri aims to use. Lower it if your PC slows down while restoring. Below 32 GB, kiyo-ltx gets slower.")
+        self._t(self.gpu_time.setToolTip, "How much of the graphics card's time kukkiri takes. At 50%, it pauses as long as it works, so games and other apps stay smooth. Restoring takes longer.")
+        self.resource_heading = QLabel()
+        self.resource_heading.setStyleSheet("font-weight: bold; margin-top: 6px")
+        self._t(self.resource_heading.setText, "Resource use")
+        info = QLabel()
+        info.setPixmap(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(14, 14))
+        info.setStyleSheet("margin-top: 6px")
+        resource_row = QWidget()
+        row = QHBoxLayout(resource_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.resource_heading)
+        row.addWidget(info)
+        row.addStretch()
+        for widget in (self.resource_heading, info):
+            self._t(widget.setToolTip, "Still being tested. If kukkiri runs out of memory, set these back to their defaults.")
         form = QFormLayout()
         for key, field in (("Model", self.model), ("Weights folder", self._with_browse(self.weights, "weights")),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
@@ -488,7 +514,10 @@ class MainWindow(QMainWindow):
                            ("Video format", self.codec), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
-                           ("", self.keep_fps)):
+                           ("", self.keep_fps),
+                           ("", resource_row),
+                           *([] if MAC else [("GPU memory", self.gpu_memory)]), ("RAM", self.ram_limit),
+                           *([] if MAC else [("GPU time", self.gpu_time)])):
             label = QLabel()
             if key:
                 self._t(label.setText, key)
@@ -523,6 +552,10 @@ class MainWindow(QMainWindow):
         self.cancel_btn = QPushButton()
         self.cancel_btn.clicked.connect(self._cancel)
         self.cancel_btn.setEnabled(False)
+        self.pause_btn = QPushButton()
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.toggled.connect(self._pause)
+        self.pause_btn.setEnabled(False)
         self.watch_btn = QPushButton()
         self.watch_btn.clicked.connect(lambda: self._watch(self.current))
         self.watch_btn.setEnabled(False)
@@ -530,7 +563,7 @@ class MainWindow(QMainWindow):
         for b in (self.add_btn, self.folder_btn, self.remove_btn, self.advanced_btn):
             buttons.addWidget(b)
         buttons.addStretch(1)
-        for b in (self.previews, self.watch_btn, self.run_btn, self.cancel_btn):
+        for b in (self.previews, self.watch_btn, self.run_btn, self.pause_btn, self.cancel_btn):
             buttons.addWidget(b)
         self._watch_index = None
         self._watched: set = set()
@@ -559,6 +592,8 @@ class MainWindow(QMainWindow):
                             (self.advanced_btn.setText, "Advanced"),
                             (self.previews.setText, "Before/after previews"),
                             (self.run_btn.setText, "Start"), (self.cancel_btn.setText, "Stop"),
+                            (lambda t: self.pause_btn.setText(tr("Resume") if self.pause_btn.isChecked() else t), "Pause"),
+                            (self.pause_btn.setToolTip, "Pause the restore to use the PC for something else. Resume carries on where it stopped."),
                             (self.watch_btn.setText, "Watch"),
                             (self.watch_btn.setToolTip, "Play the video being restored while it is restored, in VLC"),
                             (log_label.setText, "Log"), (self.outdir.setPlaceholderText, "next to each input"),
@@ -580,6 +615,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(w)
 
         self.meters = Meters(max(0, self._gpu()))
+        self.limits_label = QLabel()
+        self.limits_label.setStyleSheet("font-weight: bold")
+        self.statusBar().addPermanentWidget(self.limits_label)
+        for box in (self.gpu_memory, self.ram_limit, self.gpu_time):
+            box.currentIndexChanged.connect(lambda _i: self._update_limits_label())
         self.meter_label = QLabel()
         self.statusBar().addPermanentWidget(self.meter_label)
         self._timer = QTimer(self)
@@ -590,35 +630,212 @@ class MainWindow(QMainWindow):
 
 
     def _check_update(self) -> None:
+        from datetime import date
+
         from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
-        from kukkiri import __version__
+        from kukkiri import __version__, update
 
         self._installed = __version__
+        if (app := update.install_dir()) is not None:
+            update.finish(app, __version__)
+        today = date.today().isoformat()
+        if self.settings.value("update_checked", "") == today and not os.environ.get(update.URL_ENV):
+            return
+        self.settings.setValue("update_checked", today)
         self._net = QNetworkAccessManager(self)
-        req = QNetworkRequest(QUrl(f"https://api.github.com/repos/{PUBLIC_REPO}/releases/latest"))
+        req = QNetworkRequest(QUrl(update.latest_url()))
         req.setRawHeader(b"Accept", b"application/vnd.github+json")
         req.setTransferTimeout(5000)
         reply = self._net.get(req)
         reply.finished.connect(lambda: self._update_reply(reply))
 
     def _update_reply(self, reply) -> None:
+        from kukkiri import update
+
         reply.deleteLater()
         try:
-            release = json.loads(bytes(reply.readAll()).decode())
-            latest, url = release["tag_name"], release["html_url"]
-        except (ValueError, KeyError, TypeError):
+            rel = update.parse(json.loads(bytes(reply.readAll()).decode()))
+        except (ValueError, TypeError, AttributeError):
             return
-        if worth_updating(latest, self._installed):
-            box = QMessageBox(self)
-            box.setWindowTitle("kukkiri")
-            box.setText(tr("kukkiri {latest} is available (this is {installed}).", latest=latest.lstrip("v"),
-                           installed=self._installed))
-            open_btn = box.addButton(tr("Open release page"), QMessageBox.ButtonRole.AcceptRole)
-            box.addButton(tr("Later"), QMessageBox.ButtonRole.RejectRole)
-            box.exec()
-            if box.clickedButton() is open_btn:
-                QDesktopServices.openUrl(QUrl(url))
+        app = update.install_dir()
+        if rel is None or not update.newer(rel.version, self._installed) or self.settings.value("update_skip", "") == rel.version:
+            return
+        if app is not None and rel.version in update.failed(app):
+            return
+        self._offer_update(rel, app)
+
+    def _offer_update(self, rel, app) -> None:
+        from PySide6.QtWidgets import QTextBrowser
+
+        from kukkiri import update
+
+        how = update.kind(rel, app)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("kukkiri")
+        dlg.resize(640, 480)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel(tr("kukkiri {latest} is available (this is {installed}).", latest=rel.version,
+                                installed=self._installed)))
+        notes = QTextBrowser()
+        notes.setOpenExternalLinks(True)
+        notes.setMarkdown(rel.notes or "")
+        lay.addWidget(notes)
+        if how == "manual":
+            lay.addWidget(QLabel(tr("To update: {command}", command="pip install -U kukkiri  /  docker pull "
+                                                                   "ghcr.io/treehog2/kukkiri:latest")))
+        elif how == "full":
+            lay.addWidget(QLabel(tr("This update replaces Python and PyTorch too: the full installer, a 3.2 GB download.")))
+        else:
+            link = QLabel(f'<a href="{rel.setup_url}">{tr("Or download the full installer (3.2 GB)")}</a>')
+            link.setOpenExternalLinks(True)
+            lay.addWidget(link)
+        buttons = QDialogButtonBox()
+        go = buttons.addButton(tr("Open release page") if how == "manual" else tr("Update"), QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(tr("Later"), QDialogButtonBox.ButtonRole.RejectRole)
+        skip = buttons.addButton(tr("Skip this version"), QDialogButtonBox.ButtonRole.DestructiveRole)
+        if how != "manual" and self.proc is not None:
+            go.setEnabled(False)
+            go.setToolTip(tr("Available when the current restore has ended"))
+        lay.addWidget(buttons)
+        clicked = []
+        buttons.clicked.connect(lambda b: (clicked.append(b), dlg.accept()))
+        dlg.exec()
+        if not clicked:
+            return
+        if clicked[0] is skip:
+            self.settings.setValue("update_skip", rel.version)
+        elif clicked[0] is go:
+            if how == "manual":
+                QDesktopServices.openUrl(QUrl(rel.page))
+            elif self.proc is None:
+                self._download_update(rel, app, how)
+
+    def _download_update(self, rel, app, how: str) -> None:
+        import tempfile
+
+        from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+        from PySide6.QtWidgets import QProgressDialog
+
+        folder = Path(tempfile.gettempdir()) / "kukkiri-update"
+        folder.mkdir(exist_ok=True)
+        if how == "full" and rel.setup_sha256 is None:
+            return self._update_failed(rel, app, tr("the release does not list the installer's checksum"))
+        dest = folder / ("kukkiri.whl" if how == "code" else f"kukkiri-setup-{rel.version}.exe")
+        for old in folder.iterdir():
+            if old != dest:
+                old.unlink(missing_ok=True) if old.is_file() else None
+        try:
+            out = open(dest, "wb")
+        except OSError as e:
+            return self._update_failed(rel, app, str(e))
+        self.run_btn.setEnabled(False)
+        net = self._net if getattr(self, "_net", None) else QNetworkAccessManager(self)
+        write_err: list = []
+
+        def save():
+            if write_err:
+                return
+            try:
+                out.write(bytes(reply.readAll()))
+            except OSError as e:
+                write_err.append(e)
+                reply.abort()
+
+        reply = net.get(QNetworkRequest(QUrl(rel.wheel_url if how == "code" else rel.setup_url)))
+        bar = QProgressDialog(tr("Downloading the update"), tr("Cancel"), 0, 1000, self)
+        bar.setWindowTitle("kukkiri")
+        bar.setWindowModality(Qt.WindowModality.WindowModal)
+        bar.setMinimumDuration(0)
+        reply.readyRead.connect(save)
+        reply.downloadProgress.connect(lambda got, total: bar.setValue(int(1000 * got / total)) if total > 0 else None)
+        bar.canceled.connect(reply.abort)
+
+        def done():
+            save()
+            try:
+                out.close()
+            except OSError as e:
+                write_err.append(e)
+            bar.close()
+            reply.deleteLater()
+            err = reply.error()
+            if write_err or err != QNetworkReply.NetworkError.NoError:
+                dest.unlink(missing_ok=True)
+                self.run_btn.setEnabled(True)
+                if write_err:
+                    self._update_failed(rel, app, str(write_err[0]))
+                elif err != QNetworkReply.NetworkError.OperationCanceledError:
+                    self._update_failed(rel, app, reply.errorString())
+                return
+            self._check_and_hand_over(rel, app, how, dest)
+
+        reply.finished.connect(done)
+
+    def _check_and_hand_over(self, rel, app, how: str, dest: Path) -> None:
+        import threading
+
+        from kukkiri import update
+
+        self._status("Checking the update.")
+        result: list = []
+
+        def work():
+            try:
+                if how == "code":
+                    update.stage(dest, rel, app)
+                    dest.unlink(missing_ok=True)
+                else:
+                    want = self._fetch_text(rel.setup_sha256).split()[0].lower()
+                    if update.sha256(dest) != want:
+                        raise update.UpdateError(tr("the download does not match the release (checksum)"))
+                result.append(None)
+            except Exception as e:
+                result.append(e)
+
+        threading.Thread(target=work, daemon=True).start()
+        timer = QTimer(self)
+
+        def poll():
+            if not result:
+                return
+            timer.stop()
+            self.run_btn.setEnabled(True)
+            if result[0] is not None:
+                return self._update_failed(rel, app, str(result[0]))
+            if self.proc is not None:
+                return self._status("The update is ready: it is applied the next time kukkiri starts.")
+            if how == "code":
+                ok = QProcess.startDetached(str(app / "pythonw.exe"), [str(app / "kukkiri-gui.pyw")], str(app))
+            else:
+                ok = QProcess.startDetached(str(dest), [], str(dest.parent))
+            if not (ok[0] if isinstance(ok, tuple) else ok):
+                if how == "code":
+                    return self._status("The update is ready: it is applied the next time kukkiri starts.")
+                return self._update_failed(rel, app, tr("Windows did not start the installer"))
+            QApplication.quit()
+
+        timer.timeout.connect(poll)
+        timer.start(200)
+
+    def _fetch_text(self, url: str) -> str:
+        import urllib.request
+
+        with urllib.request.urlopen(url, timeout=20) as r:
+            return r.read().decode()
+
+    def _update_failed(self, rel, app, why: str) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("kukkiri")
+        box.setText(tr("The update failed: {why}", why=why))
+        full = box.addButton(tr("Download the full installer"), QMessageBox.ButtonRole.AcceptRole) if app else None
+        page = box.addButton(tr("Open release page"), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(tr("Close"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if full is not None and box.clickedButton() is full:
+            QDesktopServices.openUrl(QUrl(rel.setup_url))
+        elif box.clickedButton() is page:
+            QDesktopServices.openUrl(QUrl(rel.page))
 
 
     def _t(self, setter, key: str) -> None:
@@ -631,7 +848,17 @@ class MainWindow(QMainWindow):
         set_language(code)
         self._retranslate()
 
+    def _update_limits_label(self) -> None:
+        boxes = [("RAM", self.ram_limit, "GB")] if MAC else [("GPU memory", self.gpu_memory, "GB"),
+                                                             ("RAM", self.ram_limit, "GB"), ("GPU time", self.gpu_time, "%")]
+        on = [f"{tr(name)} {box.currentData()}{' GB' if unit == 'GB' else '%'}" for name, box, unit in boxes
+              if box.currentData()]
+        self.limits_label.setText(tr("Limits on") + ": " + ", ".join(on) if on else "")
+        self.limits_label.setToolTip(tr("Set under Advanced, Resource use") if on else "")
+        self.limits_label.setVisible(bool(on))
+
     def _retranslate(self) -> None:
+        self._update_limits_label()
         for setter, key in self._texts:
             setter(tr(key))
         self.table.setHorizontalHeaderLabels([tr(c) if c else "" for c in COLS])
@@ -854,6 +1081,7 @@ class MainWindow(QMainWindow):
         if self.current is None:
             self.run_btn.setEnabled(True)
             self.cancel_btn.setEnabled(False)
+            self.pause_btn.setEnabled(False)
             self._status("Stopped." if self.cancelled else "Queue finished.")
             return
         job = self.jobs[self.current]
@@ -881,6 +1109,9 @@ class MainWindow(QMainWindow):
         args += self._gpu_args()
         if self.codec.currentData() != "h264":
             args += ["--codec", self.codec.currentData()]
+        for flag, box in (("--gpu-memory", self.gpu_memory), ("--ram", self.ram_limit), ("--gpu-time", self.gpu_time)):
+            if box.currentData() and not (MAC and flag != "--ram"):
+                args += [flag, box.currentData()]
         if job.start:
             args += ["--start", job.start]
         if job.duration:
@@ -902,6 +1133,7 @@ class MainWindow(QMainWindow):
         self.log.appendPlainText(f"--- {job.src.name} -> {job.output}")
         self._set(self.current, "Starting", 0, "", "")
         self.cancel_btn.setEnabled(True)
+        self.pause_btn.setEnabled(True)
         self.proc.start(os.environ.get("KUKKIRI_WORKER_PYTHON", sys.executable), args)
 
     def _read(self) -> None:
@@ -944,6 +1176,10 @@ class MainWindow(QMainWindow):
                 self.log.appendPlainText(line)
 
     def _finished(self, code: int, _status) -> None:
+        self.pause_btn.blockSignals(True)
+        self.pause_btn.setChecked(False)
+        self.pause_btn.setText(tr("Pause"))
+        self.pause_btn.blockSignals(False)
         row, job = self.current, self.jobs[self.current]
         if getattr(self, "_log_held", None):
             self._log_full(self._log_held)
@@ -967,9 +1203,40 @@ class MainWindow(QMainWindow):
         self.proc = None
         self._next()
 
+    def _restore_tree(self):
+        try:
+            import psutil
+
+            root = psutil.Process(int(self.proc.processId()))
+            return [root, *root.children(recursive=True)]
+        except Exception:
+            return []
+
+    def _pause(self, on: bool) -> None:
+        if self.proc is None:
+            return
+        tree = self._restore_tree()
+        if not tree:
+            self.pause_btn.blockSignals(True)
+            self.pause_btn.setChecked(False)
+            self.pause_btn.blockSignals(False)
+            return
+        for p in tree:
+            try:
+                p.suspend() if on else p.resume()
+            except Exception:
+                pass
+        self.pause_btn.setText(tr("Resume") if on else tr("Pause"))
+        self._status("Paused." if on else "Restoring.")
+        self._log_full("paused" if on else "resumed")
+        if self.current is not None and on:
+            self._set(self.current, "Paused")
+
     def _cancel(self) -> None:
         if self.proc is None:
             return
+        if self.pause_btn.isChecked():
+            self._pause(False)
         self.cancelled = True
         self.proc.terminate()
         if not self.proc.waitForFinished(5000):
@@ -1006,9 +1273,12 @@ class MainWindow(QMainWindow):
         tip = tr("Play the video being restored while it is restored, in VLC")
         gpu = self._gpu()
         gbs = [gb for i, _, gb in self.gpus if gpu in (i, ALL_GPUS)]
-        if is_ltx(version_of(self.model.currentData())) and gbs and min(gbs) < STAGED_LTX_GB:
-            tip += "\n" + tr("With kiyo-ltx on a GPU with less than 15 GB of memory the video is restored in passes and "
-                             "written in the last one: Watch turns on near the end.")
+        limit = self.gpu_memory.currentData()
+        if gbs and limit:
+            gbs = [min(gb, float(limit)) for gb in gbs]
+        if is_ltx(version_of(self.model.currentData())) and gbs and min(gbs) < STAGED_LTX_BIG_GB:
+            tip += "\n" + tr("With kiyo-ltx on a GPU with less than 15 GB of memory (20 GB for videos above 1080p) the "
+                             "video is restored in passes and written in the last one: Watch turns on near the end.")
         if self.watch_btn.toolTip() != tip:
             self.watch_btn.setToolTip(tip)
 

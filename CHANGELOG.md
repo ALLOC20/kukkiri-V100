@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.14.0
+
+### New
+
+- In-app updates on Windows (alpha): kukkiri tells you when a new version is out and shows its notes; most updates download a few MB instead of the full installer, and a version that does not start is rolled back automatically. This release still needs the full installer once; quick updates start with the next one
+- Earlier Windows installers stay available on Hugging Face (the last five versions)
+- Resource use in Advanced (alpha): cap kukkiri's GPU memory, RAM and GPU time (`--gpu-memory`, `--ram`, `--gpu-time` on the command line)
+- Pause button: freeze a restore and resume it later
+
+### Fixes
+
+- After running out of GPU memory, kukkiri now stops instead of staying open with the GPU memory still in use
+- Restores of long videos (15 minutes or more, or several GPUs) no longer keep up to a few GB of GPU memory in the background ([#10](https://github.com/treehog2/kukkiri/issues/10), thanks to @sh202603 for the report and the fix)
+- 4K on 8 GB GPUs no longer runs out of GPU memory
+- kiyo-ltx above 1080p on 16 GB GPUs runs in passes instead of running out of GPU memory ([#9](https://github.com/treehog2/kukkiri/issues/9), thanks to @sh202603 for the measurements)
+- kiyo-v4 on 6 GB GPUs; videos above 1080p are restored at 1080p on GPUs under 8 GB
+
 ## 0.13.0
 
 Much less morphing: fixes for mosaics that sit close together, merge or split, and for kiyo-ltx's chunk seams.

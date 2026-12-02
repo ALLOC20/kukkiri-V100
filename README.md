@@ -74,7 +74,7 @@ nodes (they run an installed kukkiri), plus a core-nodes workflow for the kiyo-l
 | | kiyo-v4 (default) | kiyo-ltx-v1 |
 |---|---|---|
 | Best for | speed | the clearest detail on larger mosaics |
-| GPU memory | any supported GPU | 8 GB or more (slower below 32 GB) |
+| GPU memory | 6 GB or more (videos above 1080p are restored at 1080p below 8 GB) | 8 GB or more (slower below 32 GB) |
 | First-use download | about 450 MB | about 15 GB |
 | Speed on a high-end GPU | a 2-minute 720p film in about 20 seconds | a 10-second 1080p clip in about 45 seconds, including loading the model |
 
@@ -98,7 +98,7 @@ is declined or fails is reported and the rest go on; earlier kukkiri outputs in 
 GPU decoder cannot read directly (AVI, WMV, MPEG-TS, ...) are converted to MP4 first.
 
 The output can be played while it is written (`<name>.part`, renamed when done; in the app, **Watch** opens it in VLC,
-except with kiyo-ltx on GPUs under 15 GB, which write the video only in their last pass). On an NVIDIA GPU, a video of 15
+except with kiyo-ltx on GPUs under 15 GB, or under 20 GB for video above 1080p, which write the video only in their last pass). On an NVIDIA GPU, a video of 15
 minutes or more is restored in parts, kept in a `<output>.kukkiri-job` folder until it is done: if the restore is
 interrupted, run the same command again and it carries on from the last finished part. The folder needs up to about
 twice the output's size on the output's disk.

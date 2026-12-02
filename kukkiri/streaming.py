@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import os
+import queue
+import time
 
 import numpy as np
 
+from kukkiri import limits
 from kukkiri.constants import RESTORE_CROP_SIZE
 from kukkiri.device import cuda_record, cuda_stream, gpu_lock, on_stream
 from kukkiri.geometry import (
@@ -195,6 +198,7 @@ class JobSource:
         self.by_frame: dict[int, list[Track]] = {}
         self.frontier = 0
         self.n_jobs = 0
+        self.aborted = False
 
     def put(self, job: tuple) -> None:
         _, tr, sp, _ = job
@@ -205,14 +209,27 @@ class JobSource:
                 if tr not in lst:
                     lst.append(tr)
         self.n_jobs += 1
-        self.q.put(job)
+        if not self._put(job):
+            raise RuntimeError("the restore stopped")
 
     def advance(self, frontier: int) -> None:
         self.frontier = max(self.frontier, frontier)
 
     def close(self, n_frames: int) -> None:
         self.frontier = n_frames
-        self.q.put(None)
+        self._put(None)
+
+    def abort(self) -> None:
+        self.aborted = True
+
+    def _put(self, item) -> bool:
+        while not self.aborted:
+            try:
+                self.q.put(item, timeout=0.5)
+                return True
+            except queue.Full:
+                pass
+        return False
 
 
 def routes_to_ltx(tr, sp, min_size: float, frame_h: int) -> bool:
@@ -224,7 +241,7 @@ class StreamStalled(RuntimeError):
     pass
 
 
-def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
+def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP) -> set[int]:
     pending, by_frame = source.pending, source.by_frame
     frame_hw = getattr(frames, "hw", None) or frames[0].shape[:2]
     acc: dict = {}
@@ -348,17 +365,22 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
         except BaseException as e:
             err.append(e)
 
-    stall_s = float(os.environ.get("KUKKIRI_STALL_S", "900"))
+    stall_s = float(os.environ.get("KUKKIRI_STALL_S", "900")) / limits.gpu_time()
     stop_watch = threading.Event()
 
     def watchdog() -> None:
         from kukkiri import health
 
         last, since = -1, _time.time()
+        tick = since
         health.start_heartbeat()
         while not stop_watch.wait(5):
             if err:
                 return
+            now = _time.time()
+            if now - tick > 60:
+                since += now - tick
+            tick = now
             health.set_progress("restoring frame", nxt, len(frames))
             if nxt != last:
                 last, since = nxt, _time.time()
@@ -385,7 +407,7 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
         restorer.graph_batch = B
 
     max_ahead = max(
-        2 * CLIP, int(float(os.environ.get("KUKKIRI_FRAME_BUDGET_GB", "6")) * 2**30 // (frame_hw[0] * frame_hw[1] * 3))
+        min_ahead, int(float(os.environ.get("KUKKIRI_FRAME_BUDGET_GB", "6")) * 2**30 // (frame_hw[0] * frame_hw[1] * 3))
     )
 
     ltx = getattr(restorer, "ltx", None)
@@ -408,11 +430,15 @@ def restore_stream(source: JobSource, frames, restorer, sink) -> set[int]:
             for k in small:
                 _, tr, sp, _ = group[k]
                 ccs[k] = _bcc(tr, sp, frames, CANVAS_SIZE)
-            with gpu_lock():
-                if hasattr(restorer, "restore_canvases"):
-                    res = restorer.restore_canvases([ccs[k].crops for k in small])
-                else:
-                    res = [restorer.restore_canvas(ccs[k].crops) for k in small]
+            token = limits.begin()
+            try:
+                with gpu_lock():
+                    if hasattr(restorer, "restore_canvases"):
+                        res = restorer.restore_canvases([ccs[k].crops for k in small])
+                    else:
+                        res = [restorer.restore_canvas(ccs[k].crops) for k in small]
+            finally:
+                limits.end(token)
             for k, r in zip(small, res):
                 outs[k] = r
         for k in (k for k, t in enumerate(to_ltx) if t):
