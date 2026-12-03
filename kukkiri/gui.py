@@ -643,8 +643,6 @@ class MainWindow(QMainWindow):
 
 
     def _check_update(self) -> None:
-        from datetime import date
-
         from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 
         from kukkiri import __version__, update
@@ -652,10 +650,6 @@ class MainWindow(QMainWindow):
         self._installed = __version__
         if (app := update.install_dir()) is not None:
             update.finish(app, __version__)
-        today = date.today().isoformat()
-        if self.settings.value("update_checked", "") == today and not os.environ.get(update.URL_ENV):
-            return
-        self.settings.setValue("update_checked", today)
         self._net = QNetworkAccessManager(self)
         req = QNetworkRequest(QUrl(update.latest_url()))
         req.setRawHeader(b"Accept", b"application/vnd.github+json")
@@ -672,7 +666,11 @@ class MainWindow(QMainWindow):
         except (ValueError, TypeError, AttributeError):
             return
         app = update.install_dir()
+        from datetime import date
+
         if rel is None or not update.newer(rel.version, self._installed) or self.settings.value("update_skip", "") == rel.version:
+            return
+        if self.settings.value("update_later", "") == f"{rel.version} {date.today().isoformat()}":
             return
         if app is not None and rel.version in update.failed(app):
             return
@@ -714,15 +712,17 @@ class MainWindow(QMainWindow):
         clicked = []
         buttons.clicked.connect(lambda b: (clicked.append(b), dlg.accept()))
         dlg.exec()
-        if not clicked:
+        if not clicked or clicked[0] not in (go, skip) or how == "manual":
+            from datetime import date
+
+            self.settings.setValue("update_later", f"{rel.version} {date.today().isoformat()}")
+            if clicked and clicked[0] is go:
+                QDesktopServices.openUrl(QUrl(rel.page))
             return
         if clicked[0] is skip:
             self.settings.setValue("update_skip", rel.version)
-        elif clicked[0] is go:
-            if how == "manual":
-                QDesktopServices.openUrl(QUrl(rel.page))
-            elif self.proc is None:
-                self._download_update(rel, app, how)
+        elif clicked[0] is go and self.proc is None:
+            self._download_update(rel, app, how)
 
     def _download_update(self, rel, app, how: str) -> None:
         import tempfile

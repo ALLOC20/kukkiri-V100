@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.2
+
+### Fixes
+
+- The update check runs at every start (it ran once a day, so a version released after the day's first start was only offered the next day); Later puts an update off for the rest of the day
+- Output quality "Same as the source" now comes out about the source's size (it averaged a bit under, which could show slight banding in smooth gradients)
+- Long 4K and VR restores hand unused GPU memory back after busy scenes when the card is nearly full (e.g. about 2 GB less at the peak on a 24 GB card), so they are less likely to run out of memory late in the video
+
 ## 0.14.1
 
 ### New

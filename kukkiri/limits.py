@@ -22,6 +22,14 @@ def _num(env: str) -> float:
         return 0.0
 
 
+def gpu_memory_cap() -> float:
+    return _num(GPU_MEMORY_ENV)
+
+
+def torch_share(cap_gb: float) -> float:
+    return max(cap_gb - NON_TORCH_GB, cap_gb / 2)
+
+
 def gpu_gb(total_gb: float) -> float:
     cap = _num(GPU_MEMORY_ENV)
     return min(total_gb, cap) if cap > 0 else total_gb
@@ -59,7 +67,7 @@ def apply() -> None:
         if torch.cuda.is_available():
             dev = torch.cuda.current_device()
             total = torch.cuda.get_device_properties(dev).total_memory
-            cap = max(cap - NON_TORCH_GB, cap / 2)
+            cap = torch_share(cap)
             if cap * 2**30 < total:
                 torch.cuda.set_per_process_memory_fraction(cap * 2**30 / total, dev)
     if any_set():

@@ -167,3 +167,4 @@ see `CONTRIBUTING.md`.
   [MMagic](https://github.com/open-mmlab/mmagic): the restoration network
 - Roboflow's [RF-DETR](https://github.com/roboflow/rf-detr): the detector
 - Lightricks' [LTX-2](https://github.com/Lightricks/LTX-2): the video diffusion model behind kiyo-ltx
+- Special thanks to testers: secretsecret

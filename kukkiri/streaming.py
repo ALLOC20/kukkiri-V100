@@ -241,6 +241,33 @@ class StreamStalled(RuntimeError):
     pass
 
 
+IDLE_GB = 3
+IDLE_TIGHT = 0.8
+IDLE_EVERY_S = 30.0
+IDLE_CHECK_S = 5.0
+_idle_last = [0.0, 0.0]
+
+
+def _hand_back_idle() -> None:
+    import torch
+
+    if not torch.cuda.is_available() or torch.cuda.memory_reserved() - torch.cuda.memory_allocated() <= IDLE_GB * 2**30:
+        return
+    now = time.monotonic()
+    if now - _idle_last[0] < IDLE_EVERY_S or now - _idle_last[1] < IDLE_CHECK_S:
+        return
+    _idle_last[1] = now
+    share = limits.torch_share(limits.gpu_memory_cap()) * 2**30
+    if 0 < share < torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory:
+        used, budget = torch.cuda.memory_reserved(), share
+    else:
+        free, total = torch.cuda.mem_get_info()
+        used, budget = total - free, total
+    if used < IDLE_TIGHT * budget:
+        return
+    _idle_last[0] = now
+    torch.cuda.empty_cache()
+
 def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP) -> set[int]:
     pending, by_frame = source.pending, source.by_frame
     frame_hw = getattr(frames, "hw", None) or frames[0].shape[:2]
@@ -459,6 +486,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
         for k in small:
             leads.pop((group[k][1].track_id, group[k][2][0]), None)
         tstats["groups"][len(group)] = tstats["groups"].get(len(group), 0) + 1
+        _hand_back_idle()
         for (_, tr, sp, wts), cc, restored in zip(group, ccs, outs):
             while not err:
                 try:

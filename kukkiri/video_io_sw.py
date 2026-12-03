@@ -12,7 +12,7 @@ import torch.nn.functional as F
 
 from kukkiri.errors import FFmpegError, SourceTruncated
 from kukkiri.video_io import FROM_BGR, TO_BGR, probe
-from kukkiri.video_io_gpu import SharedFrameStore
+from kukkiri.video_io_gpu import VBR_PEAK, SharedFrameStore
 
 class FfmpegFrameStore(SharedFrameStore):
 
@@ -111,9 +111,12 @@ class FfmpegVideoWriter:
             vt = ["-c:v", "hevc_videotoolbox"] if hevc else ["-c:v", "h264_videotoolbox", "-profile:v", "high"]
             enc = [*vt, *(["-b:v", str(max_bitrate)] if max_bitrate else ["-q:v", "80"])]
         else:
-            cap = ["-maxrate", str(max_bitrate), "-bufsize", str(max_bitrate)] if max_bitrate else []
-            enc = ["-c:v", "libx265", "-preset", "veryfast", "-crf", str(qp + 5), *cap] if hevc else \
-                ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(qp), *cap]
+            lib = ["-c:v", "libx265" if hevc else "libx264", "-preset", "veryfast"]
+            if max_bitrate:
+                peak = str(int(max_bitrate * VBR_PEAK))
+                enc = [*lib, "-b:v", str(int(max_bitrate)), "-maxrate", peak, "-bufsize", peak]
+            else:
+                enc = [*lib, "-crf", str(qp + 5 if hevc else qp)]
         cmd = [ffmpeg, "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", f"{fps:.6f}",
                "-i", "-", "-vf", FROM_BGR, *enc,
                "-bf", "0", *(["-g", str(idr_period)] if idr_period else []), "-f", codec, "-"]

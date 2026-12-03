@@ -23,6 +23,7 @@ _NVC_LOCK = (
 GPU_READABLE_CONTAINERS = {"mp4", "mov"}
 GPU_READABLE_PIX_FMTS = {"h264": {"yuv420p", "yuvj420p"}, "hevc": {"yuv420p", "yuvj420p", "yuv420p10le"}}
 MUXABLE_AUDIO = {"aac", "mp3", "ac3", "eac3"}
+VBR_PEAK = 1.25
 NVENC_H264 = ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "16"]
 X264_H264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14"]
 
@@ -349,8 +350,8 @@ class GpuVideoWriter:
         self.raw = self.out.with_suffix(f".{codec}")
         self._stream = stream
         if max_bitrate:
-            cap = int(max_bitrate)
-            rc = dict(rc="vbr", bitrate=cap, maxbitrate=cap, vbvbufsize=cap)
+            avg = int(max_bitrate)
+            rc = dict(rc="vbr", bitrate=avg, maxbitrate=int(avg * VBR_PEAK), vbvbufsize=int(avg * VBR_PEAK))
             if multipass:
                 rc["multipass"] = "fullres"
         else:
