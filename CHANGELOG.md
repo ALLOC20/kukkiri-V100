@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.14.3
+
+### Faster
+
+- kiyo-ltx on 32 GB GPUs is about 40% faster: the whole model now stays on the GPU (these cards report a bit under 32 GB and ran in low-VRAM mode)
+- kiyo-ltx on GPUs under 32 GB is about 14% faster: the model blocks streamed from RAM are copied one block ahead, while the block before runs (thanks to @sh202603)
+
+### New
+
+- `--bitrate MBPS` sets the output's average bitrate directly (command line; replaces `--quality`)
+- Windows: each release from now on also has a small installer of its code alone (`kukkiri-update-<version>.exe` on GitHub), to go back to it later in seconds; see the Windows guide
+- In-app updates write each step (offered, downloaded, checked, handed over, or why it failed) to `kukkiri-update.log` in the log folder
+- Hugging Face keeps the newest full installer of every minor version from 0.13 on, besides the five newest
+
+### Fixes
+
+- 8K VR (and any output wider or taller than 4096) is encoded as HEVC: H.264 stops at 4096 a side, and such videos failed right after the start
+- Windows guide: uninstalling also removes the downloaded models (the guide said they were kept); how to keep them for a reinstall
+
 ## 0.14.2
 
 ### Fixes

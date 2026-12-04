@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from kukkiri import device, limits
+from kukkiri.video_io import ENCODE_MAX_SIDE
 from kukkiri.device import Device
 from kukkiri.errors import FFmpegError, SourceTruncated
 
@@ -45,6 +46,8 @@ class RemasterConfig:
     vr_lens: str = "equirect"
     full_frame: bool = False
     codec: str = "h264"
+    codec_fitted: bool = False
+    bitrate: float | None = None
 
 
 VR_MAX_BITRATE = 80_000_000
@@ -88,7 +91,8 @@ class RemasterResult:
         return asdict(self)
 
 
-LTX_LOW_VRAM_GB = 32
+LTX_FULL_BATCH_GB = 32
+LTX_WHOLE_MODEL_GB = 31
 LTX_MIN_VRAM_GB = 16
 
 
@@ -131,7 +135,7 @@ def _ltx_staged(big: bool = False) -> bool:
 
         gb = limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30)
         ram = limits.ram_gb(_windows_ram_gb())
-        short = ram is not None and ram < LTX_STAGED_RAM_GB and gb < LTX_LOW_VRAM_GB
+        short = ram is not None and ram < LTX_STAGED_RAM_GB and gb < LTX_WHOLE_MODEL_GB
         staged = gb < LTX_STAGED_GB or short or (big and gb < LTX_STAGED_BIG_GB)
         if staged:
             why = f"{gb:.0f} GB GPU" + (f", {ram:.0f} GB RAM" if short else "") + (", above 1080p" if big else "")
@@ -151,11 +155,13 @@ def _ltx_resident_blocks() -> int | None:
     from kukkiri import limits
 
     gb = limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30)
-    if gb >= LTX_LOW_VRAM_GB:
+    if gb >= LTX_FULL_BATCH_GB:
         return None
-    keep = max(0, min(48, int(3 * (gb - LTX_MIN_VRAM_GB))))
     os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "2")
     os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", "1")
+    if gb >= LTX_WHOLE_MODEL_GB:
+        return None
+    keep = max(0, min(48, int(3 * (gb - LTX_MIN_VRAM_GB))))
     logger.info(f"kiyo-ltx low-VRAM mode ({gb:.0f} GB GPU): {keep} of 48 transformer blocks stay on the GPU, the rest "
                 "are streamed from system memory (slower)")
     return keep
@@ -230,8 +236,6 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", str(batch))
     return detector, restorer
 
-
-ENCODE_MAX_SIDE = 4096
 
 
 def _output_size(height: int, width: int, max_pixels: int | None) -> tuple[int, int] | None:
@@ -591,8 +595,10 @@ def _remaster_once(
         src_bitrate = src_bitrate * (scale_to[0] * scale_to[1]) / (height * int(info.get("width") or 1))
     floor = min_bitrate * frames.hw[0] * frames.hw[1] / (1920 * 1080)
     cap = int(min(max(bitrate_factor * src_bitrate, floor), max_bitrate)) if src_bitrate else None
-    if cap and cfg.codec == "hevc":
+    if cap and cfg.codec == "hevc" and not cfg.codec_fitted:
         cap = int(cap * HEVC_BITRATE_SHARE)
+    if cfg.bitrate:
+        cap = int(cfg.bitrate * 1e6)
     logger.info(f"encode: source {(input_bitrate or 0) / 1e6:.2f} Mbps -> cap {cap / 1e6 if cap else None} Mbps")
     dst.parent.mkdir(parents=True, exist_ok=True)
     mux = _RawPart(dst) if part else LiveMuxer(

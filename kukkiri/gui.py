@@ -650,6 +650,8 @@ class MainWindow(QMainWindow):
         self._installed = __version__
         if (app := update.install_dir()) is not None:
             update.finish(app, __version__)
+            bad = update.failed(app)
+            update.note(f"kukkiri {__version__} started" + (f"; rolled back earlier: {', '.join(sorted(bad))}" if bad else ""))
         self._net = QNetworkAccessManager(self)
         req = QNetworkRequest(QUrl(update.latest_url()))
         req.setRawHeader(b"Accept", b"application/vnd.github+json")
@@ -682,6 +684,7 @@ class MainWindow(QMainWindow):
         from kukkiri import update
 
         how = update.kind(rel, app)
+        update.note(f"offered {rel.version} ({how} update)")
         dlg = QDialog(self)
         dlg.setWindowTitle("kukkiri")
         dlg.resize(640, 480)
@@ -712,6 +715,7 @@ class MainWindow(QMainWindow):
         clicked = []
         buttons.clicked.connect(lambda b: (clicked.append(b), dlg.accept()))
         dlg.exec()
+        update.note("chosen: " + (clicked[0].text() if clicked else "closed"))
         if not clicked or clicked[0] not in (go, skip) or how == "manual":
             from datetime import date
 
@@ -755,6 +759,9 @@ class MainWindow(QMainWindow):
                 write_err.append(e)
                 reply.abort()
 
+        from kukkiri import update
+
+        update.note(f"downloading {rel.wheel_url if how == 'code' else rel.setup_url}")
         reply = net.get(QNetworkRequest(QUrl(rel.wheel_url if how == "code" else rel.setup_url)))
         bar = QProgressDialog(tr("Downloading the update"), tr("Cancel"), 0, 1000, self)
         bar.setWindowTitle("kukkiri")
@@ -780,6 +787,8 @@ class MainWindow(QMainWindow):
                     self._update_failed(rel, app, str(write_err[0]))
                 elif err != QNetworkReply.NetworkError.OperationCanceledError:
                     self._update_failed(rel, app, reply.errorString())
+                else:
+                    update.note("download cancelled")
                 return
             self._check_and_hand_over(rel, app, how, dest)
 
@@ -822,6 +831,8 @@ class MainWindow(QMainWindow):
                 ok = QProcess.startDetached(str(app / "pythonw.exe"), [str(app / "kukkiri-gui.pyw")], str(app))
             else:
                 ok = QProcess.startDetached(str(dest), [], str(dest.parent))
+            update.note(("staged; restarting through the launcher" if how == "code" else "checksum OK; starting the installer")
+                        + ("" if (ok[0] if isinstance(ok, tuple) else ok) else ": Windows did not start it"))
             if not (ok[0] if isinstance(ok, tuple) else ok):
                 if how == "code":
                     return self._status("The update is ready: it is applied the next time kukkiri starts.")
@@ -838,6 +849,9 @@ class MainWindow(QMainWindow):
             return r.read().decode()
 
     def _update_failed(self, rel, app, why: str) -> None:
+        from kukkiri import update
+
+        update.note(f"update to {rel.version} failed: {why}")
         box = QMessageBox(self)
         box.setWindowTitle("kukkiri")
         box.setText(tr("The update failed: {why}", why=why))

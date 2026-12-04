@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -39,6 +40,7 @@ def plan(produce, frames, n_frames: int, progress=None) -> list:
 
 
 CLIP_BYTES = 15 << 20
+SAVERS = min(4, max(2, (os.cpu_count() or 2) // 2))
 
 
 def _save_clip(path: Path, frames: np.ndarray) -> int:
@@ -84,7 +86,7 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
     clip_frames, done_frames = sum(len(j[3]) for j in jobs), [0]
     work.mkdir(parents=True, exist_ok=True)
     check_disk(work, len(jobs))
-    pool, saving, sizes = ThreadPoolExecutor(2), [], []
+    pool, saving, sizes = ThreadPoolExecutor(SAVERS), [], []
 
     def saved(future) -> None:
         sizes.append(future.result())
@@ -103,7 +105,7 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
             if not fish and (tr.track_id, sp[-1] - SEAM + 1) in starts:
                 leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(cc, restored)
             saving.append(pool.submit(_save_clip, p, restored))
-            while len(saving) > 2:
+            while len(saving) > SAVERS:
                 saved(saving.pop(0))
             out[(tr.track_id, sp[0])] = p
             k += 1

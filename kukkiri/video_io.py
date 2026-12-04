@@ -25,6 +25,8 @@ MP4_AUDIO = {"aac", "mp3", "ac3", "eac3"}
 
 
 
+ENCODE_MAX_SIDE = 4096
+
 def _run(cmd: list[str]) -> None:
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -122,9 +124,12 @@ def encode_video(frames_dir: Path, fps: float, out: Path, audio: Path | None = N
 
 
 def cut_section(video: Path, out: Path, start: float, duration: float | None, ffmpeg: str = "ffmpeg") -> Path:
+    info = probe(video)
+    big = max(int(info.get("width") or 0), int(info.get("height") or 0)) > ENCODE_MAX_SIDE
+    vcodec = ["libx265", "-preset", "veryfast", "-crf", "17", "-tag:v", "hvc1"] if big else ["libx264", "-preset", "veryfast", "-crf", "14"]
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-nostdin", "-ss", f"{start:.3f}", "-i", str(video)]
     cmd += ["-t", f"{duration:.3f}"] if duration else []
-    cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14"]
+    cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", *vcodec]
     cmd += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out)]
     _run(cmd)
     return out

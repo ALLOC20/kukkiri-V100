@@ -26,16 +26,26 @@ MUXABLE_AUDIO = {"aac", "mp3", "ac3", "eac3"}
 VBR_PEAK = 1.25
 NVENC_H264 = ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "16"]
 X264_H264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14"]
+NVENC_HEVC = ["-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "18", "-tag:v", "hvc1"]
+X265_HEVC = ["-c:v", "libx265", "-preset", "veryfast", "-crf", "17", "-tag:v", "hvc1"]
 
 
 def _run_reencode(cmd: list[str], vcodec_at: int) -> subprocess.CompletedProcess:
+    from kukkiri.video_io import ENCODE_MAX_SIDE, probe
+
+    try:
+        info = probe(Path(cmd[cmd.index("-i") + 1]))
+        big = max(int(info.get("width") or 0), int(info.get("height") or 0)) > ENCODE_MAX_SIDE
+    except Exception:
+        big = False
+    gpu, cpu = (NVENC_HEVC, X265_HEVC) if big else (NVENC_H264, X264_H264)
     run = None
     if torch.cuda.is_available():
-        run = subprocess.run(cmd[:vcodec_at] + NVENC_H264 + cmd[vcodec_at:], capture_output=True, text=True)
+        run = subprocess.run(cmd[:vcodec_at] + gpu + cmd[vcodec_at:], capture_output=True, text=True)
         if run.returncode != 0:
-            logger.warning(f"NVENC re-encode failed ({run.returncode}), retrying with x264: {run.stderr[-300:]}")
+            logger.warning(f"NVENC re-encode failed ({run.returncode}), retrying on the CPU: {run.stderr[-300:]}")
     if run is None or run.returncode != 0:
-        run = subprocess.run(cmd[:vcodec_at] + X264_H264 + cmd[vcodec_at:], capture_output=True, text=True)
+        run = subprocess.run(cmd[:vcodec_at] + cpu + cmd[vcodec_at:], capture_output=True, text=True)
     return run
 
 
@@ -107,7 +117,7 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> P
     logger.info(
         f"{Path(video).name} ({j.get('format', {}).get('format_name')}, {codecs.get('video')} {pix_fmt}"
         f"/{codecs.get('audio')})"
-        f" -> {'remux' if video_ok else 'h264 re-encode'} in {time.time() - t:.1f} s"
+        f" -> {'remux' if video_ok else 're-encode'} in {time.time() - t:.1f} s"
     )
     return out
 

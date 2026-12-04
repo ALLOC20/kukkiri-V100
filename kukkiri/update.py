@@ -21,6 +21,8 @@ STAGED, OLD, MARKER = "kukkiri.new", "kukkiri.old", "kukkiri-update.json"
 OLD_INFO = "kukkiri-dist-info.old"
 FAILED = "kukkiri-update-failed.json"
 ROLLED_BACK = "kukkiri.failed"
+LOG = "kukkiri-update.log"
+LOG_BYTES = 200_000
 _RUNTIME_ASSET = re.compile(r"^runtime-(?P<v>[^-]+)-(?P<fp>[0-9a-f]{16,64})\.txt$")
 
 
@@ -34,6 +36,26 @@ class Release:
     runtime: str | None = None
     setup_url: str | None = None
     setup_sha256: str | None = None
+
+
+def note(line: str) -> None:
+    from datetime import datetime
+
+    from kukkiri import health
+
+    try:
+        d = health.log_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / LOG
+        if path.exists() and path.stat().st_size > LOG_BYTES:
+            path.write_text(path.read_text(encoding="utf-8", errors="replace")[-LOG_BYTES // 2 :], encoding="utf-8")
+        home = str(Path.home())
+        for h in (home.replace("\\", "\\\\"), home, home.replace("\\", "/")):
+            line = line.replace(h, "~")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {line}\n")
+    except OSError:
+        pass
 
 
 def latest_url() -> str:

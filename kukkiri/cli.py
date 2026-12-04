@@ -43,6 +43,18 @@ def _seconds(text: str) -> float:
     return total
 
 
+def _positive(text: str) -> float:
+    import argparse
+
+    try:
+        v = float(text)
+    except ValueError:
+        v = 0.0
+    if not 0 < v < 10_000:
+        raise argparse.ArgumentTypeError(f"not a number between 0 and 10000: {text}")
+    return v
+
+
 def _windows_nvidia_adapters() -> list[tuple[str, float]] | None:
     import json
     import subprocess
@@ -379,6 +391,23 @@ def _restore_one(src: Path, dst: Path, args) -> int:
     return _run_remaster(remaster, src, dst, weights, args)
 
 
+def _fit_codec(src: Path, cfg):
+    from dataclasses import replace
+
+    from kukkiri.remaster import ENCODE_MAX_SIDE, _output_size
+    from kukkiri.video_io import probe
+
+    if cfg.codec != "h264":
+        return cfg
+    info = probe(src)
+    h, w = int(info.get("height") or 0), int(info.get("width") or 0)
+    size = None if cfg.vr else _output_size(h, w, cfg.max_pixels)
+    if max(size or (h, w)) <= ENCODE_MAX_SIDE:
+        return cfg
+    print(f"{w}x{h} is larger than H.264 allows (4096 a side): encoding as HEVC", file=sys.stderr)
+    return replace(cfg, codec="hevc", codec_fitted=True)
+
+
 def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original: Path | None = None,
                   section: tuple | None = None) -> int:
     import time
@@ -416,7 +445,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
                          ltx=is_ltx(version), max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
-                         bitrate_factor=QUALITY[getattr(args, "quality", "same")])
+                         bitrate_factor=QUALITY[getattr(args, "quality", "same")], bitrate=getattr(args, "bitrate", None))
+    cfg = _fit_codec(Path(src), cfg)
     if cfg.ltx and not cfg.full_frame and pick() is Device.CUDA:
         print(_ltx_mode_line(Path(src), cfg), file=sys.stderr)
     existed = Path(dst).exists()
@@ -706,6 +736,8 @@ def main(argv: list[str] | None = None) -> None:
                    "default) or hevc (about a third smaller at the same quality; needs a newer player)")
     r.add_argument("--quality", choices=list(QUALITY), default="same", help="output size and quality: same (about the "
                    "source's bitrate, default), smaller (about 0.7x, a little softer) or higher (about 1.5x)")
+    r.add_argument("--bitrate", type=_positive, metavar="MBPS", help="output video's average bitrate in Mbps, e.g. 12 "
+                   "(peaks may reach 1.25x); replaces --quality")
     r.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
     r.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
     r.add_argument("--gpus", help="restore each video split across these NVIDIA GPUs at once, e.g. 0,1 or all; an "

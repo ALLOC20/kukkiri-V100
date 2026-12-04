@@ -161,11 +161,20 @@ the [README](../README.md#usage) explains them.
 
 ![The command-line options](media/windows/command-line-help.png)
 
+## Go back to an older version
+
+Each release from 0.14.3 on has, on [GitHub](https://github.com/treehog2/kukkiri/releases), a small installer of its code alone,
+`kukkiri-update-<version>.exe` (a few MB). Close kukkiri and run it: your settings and models are kept. It only works
+over a version built on the same runtime (0.14.x and later releases that say so); otherwise it tells you so, and the
+full installer of that version is on [Hugging Face](https://huggingface.co/treehog/kukkiri/tree/main/windows) (the
+five newest versions, and the newest of every minor version from 0.13 on). When kukkiri offers the newer version again, click **Skip this version**.
+
 ## Uninstall
 
-Open **Settings → Apps**, find **kukkiri** and click **Uninstall**. This removes the program; your restored videos
-are not touched. The models and their GPU files stay in `%LOCALAPPDATA%\kukkiri`, so a reinstall does not download
-them again. Delete that folder to remove them as well.
+Open **Settings → Apps**, find **kukkiri** and click **Uninstall**. This removes the program and the folder it is in,
+including the downloaded models (`models` in that folder); your restored videos are not touched. To keep the models
+for a reinstall, copy that `models` folder somewhere first and put it back into the new install's folder (or point
+**Advanced → Weights folder** at it).
 
 ## Problems
 
