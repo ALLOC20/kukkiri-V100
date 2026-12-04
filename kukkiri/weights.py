@@ -269,6 +269,30 @@ def vr_missing(weights_dir: Path) -> bool:
 LTX_FILES = ("ltx-transformer.safetensors", "ltx-vae.safetensors", "ltx-prompt.safetensors")
 
 
+LORA_FILE = "ltx-lora.safetensors"
+LORAS = {"ltx-v1": (1308756832, "806ea78fcfdd09db0623f5f8f009606be472cb383c51359aa7d732308c3b10ce")}
+
+
+def lora_path(weights_dir: Path) -> Path:
+    return Path(weights_dir) / LORA_FILE
+
+
+def fetch_lora(weights_dir: Path, version: str, log=print) -> Path:
+    size, sha = LORAS[version]
+    dest = lora_path(weights_dir)
+    if dest.is_file() and dest.stat().st_size == size:
+        return dest
+    part = dest.with_name(f"{LORA_FILE}.part")
+    log(f"downloading the kiyo-ltx adapter for --ltx-strength ({size / 1e9:.1f} GB, once)")
+    h, got = _fetch(f"{BASE}/{version}/kiyo-{version}-lora.safetensors", part, size, log)
+    print(file=sys.stderr)
+    if got != size or h.hexdigest() != sha:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"kiyo-{version}-lora.safetensors: download does not match the release")
+    part.replace(dest)
+    return dest
+
+
 def ltx_paths(weights_dir: Path) -> tuple[Path, Path, Path]:
     d = Path(weights_dir)
     return tuple(d / n for n in LTX_FILES)

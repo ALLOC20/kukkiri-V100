@@ -47,6 +47,7 @@ class RemasterConfig:
     full_frame: bool = False
     codec: str = "h264"
     codec_fitted: bool = False
+    ltx_strength: float = 1.0
     bitrate: float | None = None
 
 
@@ -167,10 +168,18 @@ def _ltx_resident_blocks() -> int | None:
     return keep
 
 
-def _load_full_frame(weights_dir: Path):
+def _ltx_strength(weights_dir: Path, cfg: RemasterConfig) -> dict:
+    from kukkiri.weights import lora_path
+
+    if cfg.ltx_strength == 1.0:
+        return {}
+    return {"strength": cfg.ltx_strength, "adapter": lora_path(weights_dir)}
+
+
+def _load_full_frame(weights_dir: Path, cfg: RemasterConfig):
     from kukkiri.ltx import LtxRestorer
 
-    return LtxRestorer(weights_dir, compile=False, resident_blocks=_ltx_resident_blocks())
+    return LtxRestorer(weights_dir, compile=False, resident_blocks=_ltx_resident_blocks(), **_ltx_strength(weights_dir, cfg))
 
 
 _MODEL_CACHE: dict = {}
@@ -188,7 +197,7 @@ def _above_1080p(info: dict, cfg: RemasterConfig) -> bool:
 def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch: int, big: bool = False):
     if os.environ.get("KUKKIRI_KEEP_MODELS") != "1" or (cfg.ltx and _ltx_staged(big)):
         return _build_models(weights_dir, cfg, threshold, batch, big)
-    key = (str(weights_dir), cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, threshold, batch)
+    key = (str(weights_dir), cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_strength, threshold, batch)
     if key not in _MODEL_CACHE:
         _MODEL_CACHE.clear()
         _MODEL_CACHE[key] = _build_models(weights_dir, cfg, threshold, batch)
@@ -229,9 +238,11 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
 
         if _ltx_staged(big):
             restorer.ltx = None
-            restorer.make_ltx = lambda: LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=0)
+            restorer.make_ltx = lambda: LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=0,
+                                                    **_ltx_strength(weights_dir, cfg))
         else:
-            restorer.ltx = LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=_ltx_resident_blocks())
+            restorer.ltx = LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=_ltx_resident_blocks(),
+                                       **_ltx_strength(weights_dir, cfg))
         restorer.ltx_min_size = cfg.ltx_min_size
     os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", str(batch))
     return detector, restorer
@@ -540,7 +551,7 @@ def _remaster_once(
     if progress:
         progress(ProgressEvent(0.0, "preparing", 0, n_frames))
     if cfg.full_frame:
-        detector, restorer, ltx = None, None, _load_full_frame(weights_dir)
+        detector, restorer, ltx = None, None, _load_full_frame(weights_dir, cfg)
     else:
         from kukkiri import health
 

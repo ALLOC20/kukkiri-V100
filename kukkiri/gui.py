@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -471,6 +472,19 @@ class MainWindow(QMainWindow):
             self._t(lambda text, i=self.quality.count() - 1: self.quality.setItemText(i, text), key)
         self.quality.setCurrentIndex(max(0, self.quality.findData(self.settings.value("quality", "same"))))
         self.quality.currentIndexChanged.connect(lambda: self.settings.setValue("quality", self.quality.currentData()))
+        self.ltx_strength = QDoubleSpinBox()
+        self.ltx_strength.setRange(0.0, 3.0)
+        self.ltx_strength.setSingleStep(0.05)
+        self.ltx_strength.setDecimals(2)
+        try:
+            self.ltx_strength.setValue(float(self.settings.value("ltx_strength", "1.0")))
+        except (TypeError, ValueError):
+            self.ltx_strength.setValue(1.0)
+        self.ltx_strength.valueChanged.connect(lambda v: self.settings.setValue("ltx_strength", f"{v:g}"))
+        self.ltx_strength.setEnabled(is_ltx(self._version()))
+        self._t(self.ltx_strength.setToolTip, "kiyo-ltx only. 1.0 is the model as published; 0.7 to 1.2 is the recommended range. "
+                "Lower values invent less detail but restore less firmly. Any value other "
+                "than 1.0 downloads a 1.3 GB file once.")
         self.max_1080p = QCheckBox()
         self.skip_check = QCheckBox()
         self.keep_fps = QCheckBox()
@@ -518,6 +532,7 @@ class MainWindow(QMainWindow):
         for key, field in (("Model", self.model), ("Weights folder", self._with_browse(self.weights, "weights")),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
                            ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
+                           *([] if MAC else [("kiyo-ltx strength", self.ltx_strength)]),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
@@ -969,6 +984,7 @@ class MainWindow(QMainWindow):
 
     def _model_changed(self) -> None:
         self.settings.setValue("model", self.model.currentData())
+        self.ltx_strength.setEnabled(is_ltx(self._version()))
         if not self.settings.value("weights", ""):
             self.weights.setText(str(default_dir(self._version())))
 
@@ -1165,6 +1181,8 @@ class MainWindow(QMainWindow):
             args.append("--skip-check")
         if self.keep_fps.isChecked():
             args.append("--keep-fps")
+        if round(self.ltx_strength.value(), 2) != 1.0 and is_ltx(version_of(model)) and not MAC:
+            args += ["--ltx-strength", f"{self.ltx_strength.value():g}"]
         if self.vr.currentData() and not MAC:
             args += ["--vr", "sbs"] + (["--vr-lens", "fisheye"] if self.vr.currentData() == "sbs-fisheye" else [])
         args += self._gpu_args()

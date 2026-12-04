@@ -74,6 +74,12 @@ _STRINGS = {
         "GPU 顯示記憶體低於 32 GB 時，kiyo-ltx 會把約 12 GB 的模型鎖定在記憶體中。可用記憶體不足時，整台電腦會變慢，直到復原停滯。低記憶體模式只鎖定放得下的部分，其餘可被移動：更穩妥，但 LTX 會稍慢。如果在這台電腦上復原變慢或停止，請開啟。",
     ),
     "Detection sensitivity": ("감지 민감도", "检测灵敏度", "偵測靈敏度"),
+    "kiyo-ltx strength": ("kiyo-ltx 강도", "kiyo-ltx 强度", "kiyo-ltx 強度"),
+    "kiyo-ltx only. 1.0 is the model as published; 0.7 to 1.2 is the recommended range. Lower values invent less detail but restore less firmly. Any value other than 1.0 downloads a 1.3 GB file once.": (
+        "kiyo-ltx 전용. 1.0은 공개된 모델 그대로이며, 권장 범위는 0.7~1.2입니다. 값이 낮을수록 없는 디테일을 덜 그려 넣지만 복원이 덜 확실합니다. 1.0이 아닌 값은 1.3 GB 파일을 한 번 다운로드합니다.",
+        "仅限 kiyo-ltx。1.0 为发布时的模型，推荐范围为 0.7 至 1.2。数值越低，凭空画出的细节越少，但修复力度也越弱。选择 1.0 以外的数值会下载一次 1.3 GB 的文件。",
+        "僅限 kiyo-ltx。1.0 為發布時的模型，建議範圍為 0.7 至 1.2。數值越低，憑空畫出的細節越少，但修復力度也越弱。選擇 1.0 以外的數值會下載一次 1.3 GB 的檔案。",
+    ),
     "VR video": ("VR 영상", "VR 视频", "VR 影片"),
     "No (flat video)": ("아니요 (일반 영상)", "否（普通视频）", "否（一般影片）"),
     "Side-by-side 180°": ("좌우 분할 180°", "左右并排 180°", "左右並排 180°"),

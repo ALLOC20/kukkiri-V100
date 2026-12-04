@@ -82,6 +82,10 @@ will restore. A row can be changed until it starts.
   **Low** makes fewer false detections but may miss some. **Normal** suits most videos.
 - **Limit to 1080p:** restores 4K and other large videos at 1080p, which is much faster and gives smaller files.
 - **VR video:** for side-by-side 180° VR videos (experimental).
+- **kiyo-ltx strength:** how strongly kiyo-ltx applies its restoration training. 1.0 (the default) is the model as
+  published, and 0.7 to 1.2 is the recommended range; lower values invent less detail but restore
+  less firmly.
+  Any value other than 1.0 downloads a 1.3 GB file the first time.
 - **Video format:** H.264 plays everywhere; HEVC is about a third smaller at the same quality.
 - **Output quality:** Same as the source (the default) keeps files about the source's size; Smaller files are about 0.7x and a little softer; Higher is about 1.5x.
 - **Restore even if a video looks uncensored:** skips the check described under Restore, for a video it skipped by

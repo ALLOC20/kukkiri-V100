@@ -108,6 +108,7 @@ twice the output's size on the output's disk.
 | `--model` | `kiyo-v4` (default), `kiyo-ltx-v1` or `kiyo-v3` |
 | `--sensitivity high` / `low` | `high` also finds faint or small mosaics (and may touch things that are not mosaics), `low` makes fewer false finds |
 | `--max-1080p` | restore sources above 1080p (4K) at 1080p: faster, smaller files |
+| `--ltx-strength 0.7` | kiyo-ltx: how strongly its restoration training applies (default 1.0; 0.7 to 1.2 recommended). Lower invents less detail but restores less firmly; other values download a 1.3 GB file once |
 | `--keep-fps` | kiyo-ltx: keep sources above 30 fps at their full rate (about twice as slow; by default 59.94 becomes 29.97) |
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
 | `--vr sbs` | side-by-side 180° VR video ([details](docs/vr.md)) |

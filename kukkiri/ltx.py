@@ -236,7 +236,53 @@ def _stream_blocks(blocks: torch.nn.ModuleList, keep: int, device: torch.device)
     torch.cuda.empty_cache()
 
 
-def _load_transformer(path: Path, device: torch.device, keep: int | None = None) -> torch.nn.Module:
+def _merge_adapter(state: dict, adapter: Path, extra: float, device: torch.device) -> None:
+    if not Path(adapter).is_file():
+        raise RuntimeError(f"the kiyo-ltx adapter is missing ({adapter}); it downloads with --ltx-strength")
+    done = 0
+    with open(adapter, "rb") as f:
+        table, _, base = _header(f)
+
+        def read(key: str) -> torch.Tensor:
+            info = table.get(key)
+            if info is None:
+                raise RuntimeError(f"the kiyo-ltx adapter does not fit this model ({key} missing)")
+            a, b = info["data_offsets"]
+            f.seek(base + a)
+            t = torch.frombuffer(bytearray(f.read(b - a)), dtype=_DTYPES[info["dtype"]]).reshape(info["shape"])
+            return t.to(device, torch.float32)
+
+        for a_key in [k for k in table if k.endswith(".lora_A.weight")]:
+            name = a_key.removeprefix("diffusion_model.").removesuffix(".lora_A.weight")
+            if f"{name}.weight" not in state:
+                raise RuntimeError(f"the kiyo-ltx adapter does not fit this model ({name})")
+            _merge_pair(state, name, read(a_key.replace("lora_A", "lora_B")) @ read(a_key) * extra, device)
+            done += 1
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    if not done:
+        raise RuntimeError("the kiyo-ltx adapter file holds no adapter pairs")
+
+
+def _merge_pair(state: dict, name: str, delta: torch.Tensor, device: torch.device) -> None:
+    w, sc = f"{name}.weight", f"{name}.weight_scale"
+    if sc in state:
+        full = state[w].to(device, torch.float32) * state[sc].to(device)[:, None] + delta
+        scale = full.abs().amax(1).clamp_min(1e-12) / 127.0
+        new_w, new_sc = (full / scale[:, None]).round().clamp(-127, 127).to(torch.int8), scale
+    else:
+        new_w, new_sc = (state[w].to(device, torch.float32) + delta).to(state[w].dtype), None
+    for key, new in ((w, new_w), (sc, new_sc)):
+        if new is None:
+            continue
+        if state[key].device == new.device:
+            state[key] = new
+        else:
+            state[key].copy_(new)
+
+
+def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
+                      adapter: tuple[Path, float] | None = None) -> torch.nn.Module:
     from ltx_core.model.transformer import LTXVideoOnlyModelConfigurator
     from ltx_core.model.transformer.model import X0Model
 
@@ -249,6 +295,8 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None)
         return keep is not None and parts[0] == "transformer_blocks" and int(parts[1]) >= keep
 
     state = {k.removeprefix(PREFIX): v for k, v in _read_to_device(path, device, on_host).items()}
+    if adapter is not None:
+        _merge_adapter(state, adapter[0], adapter[1], device)
     for name, mod in list(model.named_modules()):
         if isinstance(mod, torch.nn.Linear) and f"{name}.weight_scale" in state:
             parent, _, child = name.rpartition(".")
@@ -307,7 +355,7 @@ class LtxRestorer:
     canvas = 512
 
     def __init__(self, weights_dir: str | Path, device: str = "cuda", compile: bool = True,
-                 resident_blocks: int | None = None) -> None:
+                 resident_blocks: int | None = None, strength: float = 1.0, adapter: Path | None = None) -> None:
         from ltx_core.model.video_vae.memory_efficient_decode import disable_memory_efficient_decode
         from ltx_pipelines.utils.blocks import ImageConditioner, VideoDecoder
 
@@ -318,12 +366,14 @@ class LtxRestorer:
 
         health.pinned.update(bytes=0, refused="")
         self.weights_dir, self.compiled, self.resident_blocks = weights_dir, compile, resident_blocks
+        self.strength, self.adapter = strength, adapter
         self.device, self.dtype = torch.device(device), torch.bfloat16
         older = torch.cuda.get_device_capability(self.device)[0] < 8
         self.vae_dtype = torch.float16 if older else self.dtype
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
-            self.model = _load_transformer(tr, self.device, resident_blocks)
+            self.model = _load_transformer(tr, self.device, resident_blocks,
+                                           (adapter, strength - 1.0) if strength != 1.0 else None)
         except MemoryError as e:
             raise MemoryError("kiyo-ltx ran out of system memory: on this GPU it keeps part of the model in RAM (up to about "
                               "12 GB). Close other programs, or use kiyo-v4") from e
@@ -367,7 +417,8 @@ class LtxRestorer:
             gc.collect()
             torch.cuda.empty_cache()
             torch._C._host_emptyCache()
-            self.__init__(self.weights_dir, str(self.device), compile=False, resident_blocks=self.resident_blocks)
+            self.__init__(self.weights_dir, str(self.device), compile=False, resident_blocks=self.resident_blocks,
+                          strength=self.strength, adapter=self.adapter)
             self._warming = True
             self._warm_clips(n_frames)
         torch.cuda.synchronize()

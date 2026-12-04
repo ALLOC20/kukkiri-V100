@@ -43,6 +43,18 @@ def _seconds(text: str) -> float:
     return total
 
 
+def _strength(text: str) -> float:
+    import argparse
+
+    try:
+        v = float(text)
+    except ValueError:
+        v = float("nan")
+    if not 0 <= v < float("inf"):
+        raise argparse.ArgumentTypeError(f"not a number of 0 or more: {text}")
+    return round(v, 2)
+
+
 def _positive(text: str) -> float:
     import argparse
 
@@ -274,6 +286,21 @@ def _restore(args) -> int:
             print(f"error: could not download the weights: {e}", file=sys.stderr)
             return 1
     args.weights = str(weights)
+    strength = getattr(args, "ltx_strength", None)
+    if strength not in (None, 1.0) and not is_ltx(version):
+        print(f"note: --ltx-strength applies to kiyo-ltx only; ignored with {args.model}", file=sys.stderr)
+        args.ltx_strength = strength = 1.0
+    if strength is not None and strength != 1.0 and is_ltx(version):
+        from kukkiri.weights import LORAS, fetch_lora
+
+        if version not in LORAS:
+            print(f"error: --ltx-strength is not available for {args.model}", file=sys.stderr)
+            return 1
+        try:
+            fetch_lora(weights, version, log=lambda m: print(m, file=sys.stderr))
+        except Exception as e:
+            print(f"error: could not download the kiyo-ltx adapter: {e}", file=sys.stderr)
+            return 1
     if getattr(args, "vr", None):
         from kukkiri.weights import VR_VERSION, vr_dir, vr_missing
 
@@ -295,7 +322,12 @@ def _restore(args) -> int:
                       "folder")
     if len(args.input) == 1 and len(videos) == 1 and not Path(args.input[0]).is_dir():
         src = videos[0]
-        dst = Path(args.output) if args.output else src.with_name(f"{src.stem}{_tag(args)}.mp4")
+        out = args.output
+        if out and (Path(out).is_dir() or out.endswith(("/", "\\"))):
+            Path(out).mkdir(parents=True, exist_ok=True)
+            dst = Path(out) / f"{src.stem}{_tag(args)}.mp4"
+        else:
+            dst = Path(out) if out else src.with_name(f"{src.stem}{_tag(args)}.mp4")
         try:
             return (_add_mosaic_one if args.cmd == "add-mosaic" else _restore_one)(src, dst, args)
         except (FFmpegError, MemoryError, NotEnoughDisk, Explained) as e:
@@ -445,7 +477,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
                          ltx=is_ltx(version), max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
-                         bitrate_factor=QUALITY[getattr(args, "quality", "same")], bitrate=getattr(args, "bitrate", None))
+                         bitrate_factor=QUALITY[getattr(args, "quality", "same")], bitrate=getattr(args, "bitrate", None),
+                         ltx_strength=1.0 if getattr(args, "ltx_strength", None) is None else args.ltx_strength)
     cfg = _fit_codec(Path(src), cfg)
     if cfg.ltx and not cfg.full_frame and pick() is Device.CUDA:
         print(_ltx_mode_line(Path(src), cfg), file=sys.stderr)
@@ -710,6 +743,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--sensitivity", choices=list(SENSITIVITY), default="normal",
                    help="how readily mosaics are detected: high also finds faint or small ones, low makes fewer "
                    "false detections (ignored with --threshold)")
+    r.add_argument("--ltx-strength", type=_strength, default=1.0, metavar="S", help="kiyo-ltx: how strongly its "
+                   "restoration training applies (default 1.0; 0.7 to 1.2 recommended). Lower invents less detail "
+                   "but restores less firmly; other values download a 1.3 GB file once")
     r.add_argument("--start", help="restore only from this time (seconds, mm:ss or hh:mm:ss)")
     r.add_argument("--duration", help="restore only this long (seconds, mm:ss or hh:mm:ss)")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")

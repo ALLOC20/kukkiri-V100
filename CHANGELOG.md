@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0
+
+### New
+
+- kiyo-ltx strength (`--ltx-strength`, and in the app under Advanced): how strongly kiyo-ltx applies its restoration training (default 1.0; 0.7 to 1.2 recommended). Lower values invent less detail but restore less firmly; any value other than 1.0 downloads a 1.3 GB file once, and restoring is just as fast
+
+### Fixes
+
+- `-o` with a folder (an existing one, or a path ending in `/`) for a single input video writes the usual file name inside it (it took the folder as the file name, and the final step failed)
+
 ## 0.14.3
 
 ### Faster

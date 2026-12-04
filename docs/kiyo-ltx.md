@@ -27,6 +27,11 @@ After that, a 10-second 1080p clip takes about 45 seconds on a high-end GPU, inc
 Videos above 30 fps are restored at 30 fps by default (59.94 becomes 29.97), which halves the work; `--keep-fps` keeps
 the full frame rate at about twice the time. VR with kiyo-ltx needs a GPU with 32 GB ([VR](vr.md)).
 
+`--ltx-strength` (default 1.0, recommended 0.7 to 1.2; **kiyo-ltx strength** in the app) sets how strongly the restoration
+training applies. The published model has it at 1.0; another value downloads the adapter (`kiyo-ltx-v1-lora.safetensors`,
+1.3 GB) once and merges it in at that strength when the model loads, so restoring is just as fast. Lower values invent
+less detail but restore less firmly.
+
 ## Install on Linux
 
 The Windows app, `./install.sh` and the Docker image include everything it needs. By hand, install the files in
