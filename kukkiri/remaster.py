@@ -18,7 +18,7 @@ from typing import Callable
 from kukkiri import device, limits
 from kukkiri.video_io import ENCODE_MAX_SIDE
 from kukkiri.device import Device
-from kukkiri.errors import FFmpegError, SourceTruncated
+from kukkiri.errors import Explained, FFmpegError, SourceTruncated
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +166,26 @@ def _ltx_resident_blocks() -> int | None:
     logger.info(f"kiyo-ltx low-VRAM mode ({gb:.0f} GB GPU): {keep} of 48 transformer blocks stay on the GPU, the rest "
                 "are streamed from system memory (slower)")
     return keep
+
+
+WORK_FRAMES = 120
+
+
+def _check_frame_room(hw: tuple[int, int], window: int) -> None:
+    import torch
+
+    if max(hw) <= ENCODE_MAX_SIDE:
+        return
+    need = (window + WORK_FRAMES) * hw[0] * hw[1] * 3
+    torch.cuda.empty_cache()
+    free, _ = torch.cuda.mem_get_info()
+    cap = limits.gpu_memory_cap()
+    room = min(free, limits.torch_share(cap) * 2**30 - torch.cuda.memory_reserved()) if cap > 0 else free
+    logger.info(f"GPU memory for {hw[1]}x{hw[0]}: needs ~{need / 2**30:.1f} GB, {room / 2**30:.1f} GB left")
+    if need > room:
+        raise Explained(f"{hw[1]}x{hw[0]} video needs about {need / 2**30:.0f} GB of GPU memory to restore, and "
+                        f"{max(room, 0) / 2**30:.0f} GB is left" + (" within the GPU memory limit. Raise the limit (Resource "
+                        "use: GPU memory) or use a GPU with more memory." if cap > 0 else ". It needs a GPU with more memory."))
 
 
 def _ltx_strength(weights_dir: Path, cfg: RemasterConfig) -> dict:
@@ -576,6 +596,7 @@ def _remaster_once(
     window = max(CLIP, min_length - 1) + gap + 32
     try:
         if device.pick() is Device.CUDA:
+            _check_frame_room(scale_to or (height, int(info.get("width") or 0)), window)
             frames = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=_frame_budget(),
                                       min_window=window, **rng)
         else:

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.1
+
+This update comes as the full installer once (about 3 GB); quick in-app updates work again after it.
+
+### Fixes
+
+- Windows: in-app updates downloaded and prepared the new version but never applied it at the next start; they now apply
+- Windows: every update step is written to `kukkiri-update.log` in the log folder, including at start-up; an update left waiting is offered again with Restart now
+- 8K VR on a GPU without enough memory stops right away and says how much it needs (it ran out of memory a few minutes in)
+
 ## 0.15.0
 
 ### New

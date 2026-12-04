@@ -667,12 +667,41 @@ class MainWindow(QMainWindow):
             update.finish(app, __version__)
             bad = update.failed(app)
             update.note(f"kukkiri {__version__} started" + (f"; rolled back earlier: {', '.join(sorted(bad))}" if bad else ""))
+            if (left := update.waiting(app, __version__)) is not None:
+                update.note(f"update {left} is still waiting: it was not applied at this start")
+                QTimer.singleShot(0, lambda: self._finish_waiting(left, app))
         self._net = QNetworkAccessManager(self)
         req = QNetworkRequest(QUrl(update.latest_url()))
         req.setRawHeader(b"Accept", b"application/vnd.github+json")
         req.setTransferTimeout(5000)
         reply = self._net.get(req)
         reply.finished.connect(lambda: self._update_reply(reply))
+
+    def _finish_waiting(self, version: str, app) -> None:
+        from kukkiri import update
+
+        if self.proc is not None:
+            return
+        if os.environ.pop("KUKKIRI_RESTARTED_FOR_UPDATE", None):
+            self._status(tr("kukkiri {version} is still waiting to be installed: see kukkiri-update.log in the log folder.",
+                            version=version))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("kukkiri")
+        box.setText(tr("kukkiri {version} is downloaded but not installed yet. Restart kukkiri to finish the update?",
+                       version=version))
+        go = box.addButton(tr("Restart now"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(tr("Later"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is not go:
+            update.note("restart to finish: later")
+            return
+        os.environ["KUKKIRI_RESTARTED_FOR_UPDATE"] = "1"
+        ok = QProcess.startDetached(str(app / "pythonw.exe"), [str(app / "kukkiri-gui.pyw")], str(app))
+        update.note("restart to finish: restarting through the launcher" + ("" if (ok[0] if isinstance(ok, tuple) else ok)
+                                                                           else ": Windows did not start it"))
+        if ok[0] if isinstance(ok, tuple) else ok:
+            QApplication.quit()
 
     def _update_reply(self, reply) -> None:
         from kukkiri import update

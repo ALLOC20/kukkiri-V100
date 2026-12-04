@@ -338,3 +338,56 @@ def test_a_rolled_back_package_is_removed_once_nothing_is_in_flight(tmp_path):
     (site / update.MARKER).unlink()
     update.finish(app, "0.14.0")
     assert not (site / update.ROLLED_BACK).exists()
+
+
+def test_the_launcher_waits_for_an_exiting_process_and_logs_who(tmp_path, monkeypatch):
+    launcher = _launcher()
+    monkeypatch.setenv("KUKKIRI_LOG_DIR", str(tmp_path / "logs"))
+    app = tmp_path / "app"
+    app.mkdir()
+    calls = {"n": 0}
+
+    class P:
+        def __init__(self, pid, exe):
+            self.info = {"pid": pid, "exe": exe}
+
+    def procs(_attrs):
+        calls["n"] += 1
+        return [P(99, str(app / "python.exe"))] if calls["n"] <= 2 else []
+
+    import types
+    monkeypatch.setitem(__import__("sys").modules, "psutil", types.SimpleNamespace(process_iter=procs, Error=Exception))
+    monkeypatch.setattr(launcher.time, "sleep", lambda s: None)
+    assert launcher._others_running(app, 15.0) is False
+    calls["n"] = -1000
+    t = [0.0]
+    monkeypatch.setattr(launcher.time, "time", lambda: t.__setitem__(0, t[0] + 1) or t[0])
+    assert launcher._others_running(app, 15.0) is True
+    log = (tmp_path / "logs" / "kukkiri-update.log").read_text()
+    assert "launcher: another kukkiri process still running" in log and "99 python.exe" in log
+
+
+def test_an_update_left_waiting_is_noticed(tmp_path):
+    from kukkiri import update
+
+    app = tmp_path / "app"
+    site = update.site_packages(app)
+    site.mkdir(parents=True)
+    (site / update.MARKER).write_text(json.dumps({"version": "9.9.9", "state": "staged"}))
+    assert update.waiting(app, "0.15.0") == "9.9.9"
+    (site / update.MARKER).write_text(json.dumps({"version": "9.9.9", "state": "swapped"}))
+    assert update.waiting(app, "0.15.0") is None
+
+
+def test_a_process_with_a_bare_name_is_not_taken_for_kukkiri(tmp_path, monkeypatch):
+    launcher = _launcher()
+    app = tmp_path / "app"
+    app.mkdir()
+    monkeypatch.chdir(app)
+
+    class P:
+        info = {"pid": 156, "exe": "Registry"}
+
+    import types
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=lambda _a: [P()], Error=Exception))
+    assert launcher._others_running(app, 15.0) is False

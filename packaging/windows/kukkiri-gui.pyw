@@ -8,6 +8,22 @@ from pathlib import Path
 STAGED, OLD, MARKER, FAILED = "kukkiri.new", "kukkiri.old", "kukkiri-update.json", "kukkiri-update-failed.json"
 OLD_INFO = "kukkiri-dist-info.old"
 TRIES = 2
+OTHERS_WAIT_S = 10
+
+
+def _log(line: str) -> None:
+    from datetime import datetime
+
+    try:
+        d = Path(os.environ.get("KUKKIRI_LOG_DIR") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "kukkiri" / "logs")
+        d.mkdir(parents=True, exist_ok=True)
+        home = str(Path.home())
+        for h in (home.replace("\\", "\\\\"), home, home.replace("\\", "/")):
+            line = line.replace(h, "~")
+        with open(d / "kukkiri-update.log", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} launcher: {line}\n")
+    except Exception:
+        pass
 
 
 def _rename(src: Path, dst: Path, tries: int = 20) -> bool:
@@ -25,23 +41,22 @@ def _others_running(app: Path, wait_s: float = 15.0) -> bool:
         import psutil
     except ImportError:
         return False
-    me, deadline = os.getpid(), time.time() + wait_s
+    me, start = os.getpid(), time.time()
     while True:
-        windows, other = False, False
+        windows, other = [], []
         for p in psutil.process_iter(["pid", "exe"]):
             try:
                 exe = p.info["exe"]
-                if p.info["pid"] != me and exe and Path(exe).resolve().parent == app:
-                    if Path(exe).name.lower() == "pythonw.exe":
-                        windows = True
-                    else:
-                        other = True
+                if p.info["pid"] != me and exe and Path(exe).is_absolute() and Path(exe).resolve().parent == app:
+                    (windows if Path(exe).name.lower() == "pythonw.exe" else other).append(f"{p.info['pid']} {Path(exe).name}")
             except (psutil.Error, OSError):
                 continue
-        if other or (windows and time.time() > deadline):
-            return True
-        if not windows:
+        waited = time.time() - start
+        if not windows and not other:
             return False
+        if (other and waited > min(wait_s, OTHERS_WAIT_S)) or (windows and waited > wait_s):
+            _log(f"another kukkiri process still running after {waited:.0f} s ({', '.join(windows + other)}): update left for the next start")
+            return True
         time.sleep(0.5)
 
 
@@ -117,6 +132,7 @@ def _tell(text: str) -> None:
         import ctypes
 
         ctypes.windll.user32.MessageBoxW(None, text, "kukkiri", 0x40)
+    _log(f"told the user: {text}")
 
 def _swap_info(site: Path, info: dict) -> bool:
     dist = info.get("dist_info")
@@ -137,6 +153,7 @@ def apply_update(site: Path, app: Path | None = None) -> str | None:
             _rename(old, cur)
         return None
     state, version = info.get("state"), str(info.get("version"))
+    _log(f"update {version} found, state {state}")
     if app is not None and _others_running(app, 15.0 if state == "staged" else 0.0):
         return None
     if state == "rolling_back":
@@ -144,6 +161,7 @@ def apply_update(site: Path, app: Path | None = None) -> str | None:
         return None
     if state == "swapped":
         info["tries"] = int(info.get("tries", 1)) + 1
+        _log(f"{version} not confirmed yet: start {info['tries']} of {TRIES}")
         if info["tries"] > TRIES:
             roll_back(site, version)
             return None
@@ -157,12 +175,14 @@ def apply_update(site: Path, app: Path | None = None) -> str | None:
         for leftover in (old, site / OLD_INFO):
             shutil.rmtree(leftover, ignore_errors=True)
             if leftover.exists():
+                _log(f"could not remove {leftover.name} (in use?): update left for the next start")
                 return None
         info["state"] = state = "swapping"
         _write(marker, info)
     if state != "swapping":
         return None
     if new.exists() and cur.exists() and not old.exists() and not _rename(cur, old):
+        _log("could not move the current version aside (in use?): update left for the next start")
         info["state"] = "staged"
         _write(marker, info)
         return None
@@ -177,14 +197,17 @@ def apply_update(site: Path, app: Path | None = None) -> str | None:
             _write(marker, info)
         return None
     if not _swap_info(site, info):
+        _log("could not swap the package info: resumed at the next start")
         return None
     info.update(state="swapped", tries=1)
     _write(marker, info)
+    _log(f"{version} swapped in, starting it")
     return version
 
 
 def roll_back(site: Path, version: str) -> bool:
     cur, old, bad_pkg, marker = site / "kukkiri", site / OLD, site / "kukkiri.failed", site / MARKER
+    _log(f"rolling {version} back")
     info = _read(marker) or {"version": version}
     info["state"] = "rolling_back"
     _write(marker, info)
@@ -207,6 +230,7 @@ def roll_back(site: Path, version: str) -> bool:
     bad = _read(site / FAILED)
     _write(site / FAILED, sorted(set(bad if isinstance(bad, list) else []) | {version}))
     marker.unlink(missing_ok=True)
+    _log(f"{version} rolled back, the previous version is in place")
     for name in [m for m in sys.modules if m == "kukkiri" or m.startswith("kukkiri.")]:
         del sys.modules[name]
     return True
@@ -226,18 +250,25 @@ if __name__ == "__main__":
         trial = None
         if lock.state == "held":
             trial = apply_update(site, app)
-        elif (_read(site / MARKER) or {}).get("state") in ("swapping", "rolling_back"):
-            _tell("kukkiri could not finish an update in its folder. Install it again with the full installer.")
-            sys.exit(1)
+        elif (site / MARKER).exists():
+            _log(f"install lock {lock.state}: the waiting update is not handled now")
+            if (_read(site / MARKER) or {}).get("state") in ("swapping", "rolling_back"):
+                _tell("kukkiri could not finish an update in its folder. Install it again with the full installer.")
+                sys.exit(1)
         if trial is None and not (site / MARKER).exists():
             lock.__exit__()
             lock = None
         try:
             from kukkiri.gui import main
-        except Exception:
+        except Exception as e:
+            _log(f"kukkiri did not import: {type(e).__name__}: {str(e)[:300]}")
             if not trial or lock is None or lock.state != "held" or not roll_back(site, trial):
                 raise
             from kukkiri.gui import main
+    except BaseException as e:
+        if not isinstance(e, SystemExit):
+            _log(f"stopped: {type(e).__name__}: {str(e)[:300]}")
+        raise
     finally:
         if lock is not None:
             lock.__exit__()

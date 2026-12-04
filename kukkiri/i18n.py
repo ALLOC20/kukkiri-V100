@@ -74,6 +74,17 @@ _STRINGS = {
         "GPU 顯示記憶體低於 32 GB 時，kiyo-ltx 會把約 12 GB 的模型鎖定在記憶體中。可用記憶體不足時，整台電腦會變慢，直到復原停滯。低記憶體模式只鎖定放得下的部分，其餘可被移動：更穩妥，但 LTX 會稍慢。如果在這台電腦上復原變慢或停止，請開啟。",
     ),
     "Detection sensitivity": ("감지 민감도", "检测灵敏度", "偵測靈敏度"),
+    "kukkiri {version} is downloaded but not installed yet. Restart kukkiri to finish the update?": (
+        "kukkiri {version}이(가) 다운로드되었지만 아직 설치되지 않았습니다. kukkiri를 다시 시작하여 업데이트를 완료할까요?",
+        "kukkiri {version} 已下载但尚未安装。要重新启动 kukkiri 以完成更新吗？",
+        "kukkiri {version} 已下載但尚未安裝。要重新啟動 kukkiri 以完成更新嗎？",
+    ),
+    "kukkiri {version} is still waiting to be installed: see kukkiri-update.log in the log folder.": (
+        "kukkiri {version}이(가) 아직 설치를 기다리고 있습니다. 로그 폴더의 kukkiri-update.log를 확인하세요.",
+        "kukkiri {version} 仍在等待安装：请查看日志文件夹中的 kukkiri-update.log。",
+        "kukkiri {version} 仍在等待安裝：請查看日誌資料夾中的 kukkiri-update.log。",
+    ),
+    "Restart now": ("지금 다시 시작", "立即重新启动", "立即重新啟動"),
     "kiyo-ltx strength": ("kiyo-ltx 강도", "kiyo-ltx 强度", "kiyo-ltx 強度"),
     "kiyo-ltx only. 1.0 is the model as published; 0.7 to 1.2 is the recommended range. Lower values invent less detail but restore less firmly. Any value other than 1.0 downloads a 1.3 GB file once.": (
         "kiyo-ltx 전용. 1.0은 공개된 모델 그대로이며, 권장 범위는 0.7~1.2입니다. 값이 낮을수록 없는 디테일을 덜 그려 넣지만 복원이 덜 확실합니다. 1.0이 아닌 값은 1.3 GB 파일을 한 번 다운로드합니다.",

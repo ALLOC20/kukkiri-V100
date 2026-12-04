@@ -171,6 +171,15 @@ def stage(wheel: Path, rel: Release, app: Path, python: Path | None = None) -> N
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def waiting(app: Path, running: str) -> str | None:
+    try:
+        m = json.loads((site_packages(app) / MARKER).read_text())
+    except (OSError, ValueError):
+        return None
+    v = str(m.get("version") or "")
+    return v if m.get("state") == "staged" and v and newer(v, running) else None
+
+
 def finish(app: Path, running: str) -> None:
     site = site_packages(app)
     try:
