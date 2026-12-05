@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.2
+
+### New
+
+- The app shows each video's progress as a percentage on its bar (with one decimal, so it visibly moves on long restores)
+- The app can show short announcements from the kukkiri team (once each), and asks again at every start to update a version that has a known problem
+
+### Fixes
+
+- kiyo-ltx uses less GPU memory in its VAE: about 0.5 GB less in one pass and 1 GB less in the staged pass on 16 GB cards (thanks to @sh202603)
+
 ## 0.15.1
 
 This update comes as the full installer once (about 3 GB); quick in-app updates work again after it.

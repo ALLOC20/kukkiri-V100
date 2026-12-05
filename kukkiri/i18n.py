@@ -84,6 +84,12 @@ _STRINGS = {
         "kukkiri {version} 仍在等待安装：请查看日志文件夹中的 kukkiri-update.log。",
         "kukkiri {version} 仍在等待安裝：請查看日誌資料夾中的 kukkiri-update.log。",
     ),
+    "Read more": ("자세히 보기", "了解更多", "了解更多"),
+    "Please update: this version has a problem that the update fixes.": (
+        "업데이트해 주세요. 이 버전에는 업데이트로 해결되는 문제가 있습니다.",
+        "请更新：此版本有一个问题，更新后即可解决。",
+        "請更新：此版本有一個問題，更新後即可解決。",
+    ),
     "Restart now": ("지금 다시 시작", "立即重新启动", "立即重新啟動"),
     "kiyo-ltx strength": ("kiyo-ltx 강도", "kiyo-ltx 强度", "kiyo-ltx 強度"),
     "kiyo-ltx only. 1.0 is the model as published; 0.7 to 1.2 is the recommended range. Lower values invent less detail but restore less firmly. Any value other than 1.0 downloads a 1.3 GB file once.": (

@@ -58,6 +58,39 @@ def note(line: str) -> None:
         pass
 
 
+ANNOUNCE_URL = f"https://huggingface.co/{HF_REPO}/resolve/main/announcements.json"
+ANNOUNCE_ENV = "KUKKIRI_ANNOUNCE_URL"
+
+
+def announce_url() -> str:
+    return os.environ.get(ANNOUNCE_ENV) or ANNOUNCE_URL
+
+
+@dataclass
+class Announcement:
+    id: str
+    text: str
+    link: str | None = None
+
+
+def announcements(data: dict, running: str, lang: str, today: str, seen: set[str]) -> tuple[list[Announcement], str | None]:
+    out = []
+    for m in data.get("messages") or []:
+        try:
+            mid, text = str(m["id"]), m["text"]
+            text = text.get(lang) or text.get("en") if isinstance(text, dict) else str(text)
+            if not text or "," in mid or mid in seen or (m.get("until") and str(m["until"]) < today):
+                continue
+            if m.get("below") and not newer(str(m["below"]), running):
+                continue
+            link = m.get("link")
+            out.append(Announcement(mid, str(text)[:1000], str(link) if link and str(link).startswith("https://") else None))
+        except (KeyError, TypeError, AttributeError):
+            continue
+    minimum = str(data.get("minimum") or "")
+    return out[:3], (minimum if minimum and newer(minimum, running) else None)
+
+
 def latest_url() -> str:
     return os.environ.get(URL_ENV) or LATEST_URL
 

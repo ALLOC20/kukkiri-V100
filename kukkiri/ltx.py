@@ -332,6 +332,33 @@ def _fp16_vae(encoder: torch.nn.Module, decoder: torch.nn.Module) -> None:
         getattr(encoder, name).float()
 
 
+@torch.library.custom_op("kukkiri::materialize_", mutates_args=("x",))
+def _materialize(x: torch.Tensor) -> None:
+    return None
+
+
+@_materialize.register_fake
+def _materialize_fake(x):
+    return None
+
+
+def _materialize_res_blocks(*modules: torch.nn.Module) -> None:
+    from ltx_core.model.video_vae.resnet import ResnetBlock3D
+
+    def wrap(forward):
+        def call(*args, **kwargs):
+            y = forward(*args, **kwargs)
+            _materialize(y)
+            return y
+
+        return call
+
+    for module in modules:
+        for m in module.modules():
+            if isinstance(m, ResnetBlock3D):
+                m.forward = wrap(m.forward)
+
+
 def _fp16_attention(module: torch.nn.Module) -> None:
 
     def half(fn):
@@ -391,6 +418,8 @@ class LtxRestorer:
             from ltx_core.model.transformer.compiling import CompilationConfig, compile_transformer
 
             compile_transformer(self.model.velocity_model, CompilationConfig())
+            if os.environ.get("KUKKIRI_LTX_MATERIALIZE", "1") != "0":
+                _materialize_res_blocks(self.encoder, self.decoder)
             self.encoder = torch.compile(self.encoder)
             self.decoder.forward = torch.compile(self.decoder.forward)
         if resident_blocks is not None and resident_blocks < len(self.model.velocity_model.transformer_blocks):

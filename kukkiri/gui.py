@@ -95,7 +95,7 @@ QTableWidget::item:selected {{ background: {code}; color: {text}; }}
 QHeaderView::section {{ background: {code}; color: {muted}; border: none; border-bottom: 1px solid {rule};
     border-right: 1px solid {rule}; padding: 6px; font-weight: 600; }}
 QTableCornerButton::section {{ background: {code}; border: none; }}
-QProgressBar {{ background: {code}; border: none; border-radius: 5px; margin: 8px 8px; }}
+QProgressBar {{ background: {code}; border: none; border-radius: 5px; margin: 5px 8px; color: {text}; font-size: 11px; font-weight: 600; }}
 QProgressBar::chunk {{ background: {accent}; border-radius: 5px; }}
 QComboBox {{ background: {card}; border: 1px solid {rule}; border-radius: 6px; padding: 4px 8px; }}
 QComboBox:focus {{ border-color: {muted}; }}
@@ -671,6 +671,17 @@ class MainWindow(QMainWindow):
                 update.note(f"update {left} is still waiting: it was not applied at this start")
                 QTimer.singleShot(0, lambda: self._finish_waiting(left, app))
         self._net = QNetworkAccessManager(self)
+        self._minimum = None
+        areq = QNetworkRequest(QUrl(update.announce_url()))
+        areq.setTransferTimeout(5000)
+        areply = self._net.get(areq)
+        areply.finished.connect(lambda: self._announce_reply(areply))
+
+    def _start_update_check(self) -> None:
+        from PySide6.QtNetwork import QNetworkRequest
+
+        from kukkiri import update
+
         req = QNetworkRequest(QUrl(update.latest_url()))
         req.setRawHeader(b"Accept", b"application/vnd.github+json")
         req.setTransferTimeout(5000)
@@ -714,13 +725,59 @@ class MainWindow(QMainWindow):
         app = update.install_dir()
         from datetime import date
 
-        if rel is None or not update.newer(rel.version, self._installed) or self.settings.value("update_skip", "") == rel.version:
+        if rel is None or not update.newer(rel.version, self._installed):
             return
-        if self.settings.value("update_later", "") == f"{rel.version} {date.today().isoformat()}":
+        put_off = self.settings.value("update_skip", "") == rel.version or (
+            self.settings.value("update_later", "") == f"{rel.version} {date.today().isoformat()}")
+        if put_off and not self._minimum:
             return
         if app is not None and rel.version in update.failed(app):
             return
         self._offer_update(rel, app)
+
+    def _announce_reply(self, reply) -> None:
+        from datetime import date
+
+        from kukkiri import update
+        from kukkiri.i18n import language
+
+        reply.deleteLater()
+        try:
+            raw = bytes(reply.readAll())
+            if len(raw) > 64_000:
+                raise ValueError("announcements.json too large")
+            data = json.loads(raw.decode())
+            seen = set(filter(None, str(self.settings.value("announcements_seen", "")).split(",")))
+            if reply.error() == reply.NetworkError.NoError and isinstance(data.get("messages"), list):
+                ids = {str(m.get("id")) for m in data["messages"] if isinstance(m, dict)}
+                self.settings.setValue("announcements_seen", ",".join(sorted(seen & ids)))
+            msgs, self._minimum = update.announcements(data, self._installed, language(), date.today().isoformat(), seen)
+        except (ValueError, TypeError, AttributeError):
+            msgs = []
+        try:
+            self._show_announcements(msgs)
+        finally:
+            self._start_update_check()
+
+    def _show_announcements(self, msgs) -> None:
+        from kukkiri import update
+
+        seen = set(filter(None, str(self.settings.value("announcements_seen", "")).split(",")))
+        for m in msgs:
+            update.note(f"announcement {m.id} shown")
+            box = QMessageBox(self)
+            box.setWindowTitle("kukkiri")
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setText(m.text)
+            more = box.addButton(tr("Read more"), QMessageBox.ButtonRole.ActionRole) if m.link else None
+            box.addButton(QMessageBox.StandardButton.Ok)
+            box.exec()
+            if more is not None and box.clickedButton() is more:
+                QDesktopServices.openUrl(QUrl(m.link))
+            seen.add(m.id)
+            self.settings.setValue("announcements_seen", ",".join(sorted(seen)))
+        if self._minimum:
+            update.note(f"this version is below the minimum {self._minimum}: the update is offered without Skip")
 
     def _offer_update(self, rel, app) -> None:
         from PySide6.QtWidgets import QTextBrowser
@@ -752,6 +809,9 @@ class MainWindow(QMainWindow):
         go = buttons.addButton(tr("Open release page") if how == "manual" else tr("Update"), QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton(tr("Later"), QDialogButtonBox.ButtonRole.RejectRole)
         skip = buttons.addButton(tr("Skip this version"), QDialogButtonBox.ButtonRole.DestructiveRole)
+        if getattr(self, "_minimum", None):
+            skip.setVisible(False)
+            lay.insertWidget(0, QLabel(tr("Please update: this version has a problem that the update fixes.")))
         if how != "manual" and self.proc is not None:
             go.setEnabled(False)
             go.setToolTip(tr("Available when the current restore has ended"))
@@ -1050,6 +1110,7 @@ class MainWindow(QMainWindow):
             bar = QProgressBar()
             bar.setRange(0, 1000)
             bar.setTextVisible(False)
+            bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setCellWidget(r, _PROGRESS, bar)
 
     def set_section(self, row: int, start: str, duration: str) -> None:
@@ -1118,9 +1179,12 @@ class MainWindow(QMainWindow):
             self.table.setItem(a, c, item_b)
             self.table.setItem(b, c, item_a)
         bar_a, bar_b = self.table.cellWidget(a, _PROGRESS), self.table.cellWidget(b, _PROGRESS)
-        value_a, value_b = bar_a.value(), bar_b.value()
-        for bar, value in ((bar_a, value_b), (bar_b, value_a)):
+        state_a = (bar_a.value(), bar_a.format(), bar_a.isTextVisible())
+        state_b = (bar_b.value(), bar_b.format(), bar_b.isTextVisible())
+        for bar, (value, fmt, shown) in ((bar_a, state_b), (bar_b, state_a)):
             bar.reset() if value < bar.minimum() else bar.setValue(value)
+            bar.setFormat(fmt)
+            bar.setTextVisible(shown)
         self._trim_button(a, self.jobs[a])
         self._trim_button(b, self.jobs[b])
         if self.current in (a, b):
@@ -1159,7 +1223,10 @@ class MainWindow(QMainWindow):
             self.table.item(row, _STATUS).setText(tr(status, **status_args))
             self.table.cellWidget(row, _TRIM).setEnabled(status == "Waiting")
         if pct is not None:
-            self.table.cellWidget(row, _PROGRESS).setValue(int(pct * 10))
+            bar = self.table.cellWidget(row, _PROGRESS)
+            bar.setValue(int(pct * 10))
+            bar.setFormat(f"{pct:.1f}%")
+            bar.setTextVisible(True)
         if eta is not None:
             self.table.item(row, _ETA).setText(eta)
         if speed is not None:

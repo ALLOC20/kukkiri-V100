@@ -190,6 +190,8 @@ wrong.
   [nvidia.com/drivers](https://www.nvidia.com/drivers) and restart.
 - **"(GPU) is not supported":** kukkiri needs a GTX 16-series / RTX 20-series or newer card.
 - **The first video sits at Starting for a long time:** that is the one-time GPU preparation described above.
+- **Restored areas look odd or misshapen (kiyo-ltx):** lower **kiyo-ltx strength** (in Advanced), for example to 0.7,
+  and restore that video again. Lower values invent less detail but restore less firmly.
 - **Some mosaic is left, often faint or in dark scenes:** set **Detection sensitivity** (in Advanced) to **High** and
   restore that video again.
 - **GPU memory:** kukkiri sets `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.7` so PyTorch hands unused GPU
