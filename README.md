@@ -149,6 +149,10 @@ How kukkiri works: [docs/how-it-works.md](docs/how-it-works.md).
   app, `--ltx-strength 0.7` on the command line). Lower values invent less detail but restore less firmly.
 - **Some mosaic is left, often faint or in dark scenes:** set the detection sensitivity to High (Advanced, or
   `--sensitivity high`).
+- **The models do not download (no access to huggingface.co):** set a mirror, e.g. `HF_ENDPOINT=https://hf-mirror.com`
+  (Windows: `setx HF_ENDPOINT https://hf-mirror.com`, then restart kukkiri), or download the model's folder from
+  [Hugging Face](https://huggingface.co/treehog/kukkiri/tree/main) by hand into one folder and use it as the Weights
+  folder (`--weights`).
 - **Windows, "ran out of system memory" with kiyo-ltx:** close other programs and let Windows manage the page file
   size.
 

@@ -280,7 +280,7 @@ def _restore(args) -> int:
     sweep_stale_work()
     weights = Path(args.weights) if args.weights else default_dir(version)
     if missing(weights, version):
-        print(f"downloading the {args.model} model weights into {weights}", file=sys.stderr)
+        print(f"getting the {args.model} model weights ready in {weights}", file=sys.stderr)
         try:
             download(weights, log=lambda m: print(m, file=sys.stderr), version=version)
         except Exception as e:
@@ -306,9 +306,10 @@ def _restore(args) -> int:
         from kukkiri.weights import VR_VERSION, vr_dir, vr_missing
 
         if vr_missing(weights):
-            print(f"downloading the VR detector into {vr_dir(weights)}", file=sys.stderr)
+            print(f"getting the VR detector ready in {vr_dir(weights)}", file=sys.stderr)
             try:
-                download(vr_dir(weights), log=lambda m: print(m, file=sys.stderr), version=VR_VERSION)
+                download(vr_dir(weights), log=lambda m: print(m, file=sys.stderr), version=VR_VERSION,
+                         roots=(vr_dir(weights), weights))
             except Exception as e:
                 print(f"error: could not download the VR detector: {e}", file=sys.stderr)
                 return 1
@@ -698,9 +699,11 @@ def _check(args) -> int:
              "{free} GB free on {path}: free some space before restoring" if free < 5 else "{free} GB free on {path}",
              free=f"{free:.0f}", path=str(where))
     shown = "kiyo-ltx" if is_ltx(version) else model
-    if missing(weights, version):
+    if missing(weights, version) and pending_bytes(version, weights):
         emit("Model files ({model})", "info", "not downloaded yet: the first restore downloads them (about {size})",
              {"model": shown}, size=download_size(version, weights))
+    elif missing(weights, version):
+        emit("Model files ({model})", "info", "found (downloaded by hand): checked and set up when you start restoring", {"model": shown})
     elif verify(weights, version):
         emit("Model files ({model})", "fail", "damaged: delete {path} and restore again to download them anew",
              {"model": shown}, path=str(weights))
@@ -890,7 +893,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             version = version_of(args.model)
             dest = Path(args.dest) if args.dest else default_dir(version)
-            download(dest, args.base_url, log=lambda m: print(m, file=sys.stderr), version=version)
+            download(dest, args.base_url, log=lambda m: print(m, file=sys.stderr), version=version, repair=True)
         except Exception as e:
             print(f"error: {e}", file=sys.stderr)
             sys.exit(1)

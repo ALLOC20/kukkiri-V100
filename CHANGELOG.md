@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.15.4
+
+### New
+
+- The app shows how long each finished video took, in its Time left column
+- Model downloads, announcements and the app's full-installer updates use a Hugging Face mirror when `HF_ENDPOINT` is set (for example `https://hf-mirror.com`), for networks that cannot reach huggingface.co
+- Model files downloaded by hand from Hugging Face are recognised under their published names: put them in one folder and pick it as the Weights folder (Advanced). They are checked and moved into place at the first restore, and a missing file is named
+- kiyo-ltx uses comfy-kitchen's int8 attention and fp16 convolution kernels when the comfy-kitchen package is installed (optional; faster on some GPUs, output not bit-identical). Without it nothing changes (thanks to @sh202603)
+
+### Fixes
+
+- Only missing model files are downloaded: files already in the Weights folder are never replaced (they may be your own weights), and nothing is downloaded into a folder with your own trained detector. `kukkiri download-weights` still replaces files that differ from the release
+
 ## 0.15.3
 
 ### Fixes

@@ -119,6 +119,7 @@ _STRINGS = {
     "Progress": ("진행률", "进度", "進度"),
     "Speed": ("속도", "速度", "速度"),
     "Time left": ("남은 시간", "剩余时间", "剩餘時間"),
+    "took {time}": ("{time} 걸림", "用时 {time}", "用時 {time}"),
     "{n} min": ("{n}분", "{n} 分钟", "{n} 分鐘"),
     "Resource use": ("리소스 사용", "资源占用", "資源占用"),
     "Still being tested. If kukkiri runs out of memory, set these back to their defaults.": (
@@ -277,6 +278,8 @@ _STRINGS = {
         "{path} 可用 {free} GB：請先釋放空間",
     ),
     "downloaded and verified": ("다운로드 및 확인 완료", "已下载并验证", "已下載並驗證"),
+    "found (downloaded by hand): checked and set up when you start restoring": (
+        "찾음 (직접 다운로드): 복원을 시작할 때 확인하고 준비합니다", "已找到（手动下载）：开始修复时检查并准备", "已找到（手動下載）：開始修復時檢查並準備"),
     "{model} on this machine": ("이 컴퓨터에서 {model}", "本机上的 {model}", "本機上的 {model}"),
     "needs an NVIDIA GPU: pick {other}": ("NVIDIA GPU가 필요합니다: {other}을(를) 선택하세요", "需要 NVIDIA GPU：请选择 {other}", "需要 NVIDIA GPU：請選擇 {other}"),
     "needs a GPU with 8 GB or more ({gb} GB here): pick {other}": (

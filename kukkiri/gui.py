@@ -16,7 +16,7 @@ from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
 from kukkiri.mux import partial_path
 from kukkiri.split import BUSY_EXIT, job_dir
 from kukkiri.weights import MODELS as ALL_MODELS
-from kukkiri.weights import default_dir, download_size, is_ltx, missing, version_of
+from kukkiri.weights import default_dir, download_size, is_ltx, missing, pending_bytes, version_of
 
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -1235,7 +1235,7 @@ class MainWindow(QMainWindow):
 
     def _start_queue(self) -> None:
         weights = Path(self.weights.text())
-        if missing(weights, self._version()):
+        if missing(weights, self._version()) and pending_bytes(self._version(), weights):
             msg = tr("kukkiri needs the {model} model weights (about {size}). Download them now into\n{weights}?",
                      model=self.model.currentData(), weights=weights, size=download_size(self._version(), weights))
             if QMessageBox.question(self, "kukkiri", msg) != QMessageBox.StandardButton.Yes:
@@ -1309,6 +1309,7 @@ class MainWindow(QMainWindow):
         self._log_full("$ kukkiri " + " ".join(args[2:] if args[:2] == ["-m", "kukkiri"] else args))
         self.log.appendPlainText(f"--- {job.src.name} -> {job.output}")
         self._set(self.current, "Starting", 0, "", "")
+        self._began, self._paused_at = time.monotonic(), None
         self.cancel_btn.setEnabled(True)
         self.pause_btn.setEnabled(True)
         self.proc.start(os.environ.get("KUKKIRI_WORKER_PYTHON", sys.executable), args)
@@ -1369,7 +1370,8 @@ class MainWindow(QMainWindow):
                 job.output.unlink()
             _remove_partial(job.output)
         elif code == 0 or self._done:
-            self._set(row, "Done", 100, "", "")
+            s = int(round(time.monotonic() - self._began))
+            self._set(row, "Done", 100, tr("took {time}", time=f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"), "")
         elif code == 2:
             reason = self._skip_reason.split("(")[0].strip() or "nothing to restore"
             self._set(row, "Skipped: {reason}", 0, "", "", reason=tr(reason))
@@ -1406,6 +1408,11 @@ class MainWindow(QMainWindow):
         self.pause_btn.setText(tr("Resume") if on else tr("Pause"))
         self._status("Paused." if on else "Restoring.")
         self._log_full("paused" if on else "resumed")
+        if on:
+            self._paused_at = time.monotonic()
+        elif getattr(self, "_paused_at", None) is not None:
+            self._began += time.monotonic() - self._paused_at
+            self._paused_at = None
         if self.current is not None and on:
             self._set(self.current, "Paused")
 

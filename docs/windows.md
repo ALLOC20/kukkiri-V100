@@ -194,6 +194,10 @@ wrong.
   and restore that video again. Lower values invent less detail but restore less firmly.
 - **Some mosaic is left, often faint or in dark scenes:** set **Detection sensitivity** (in Advanced) to **High** and
   restore that video again.
+- **The models do not download (no access to huggingface.co):** set a mirror before starting kukkiri, for example
+  `setx HF_ENDPOINT https://hf-mirror.com` in a Command Prompt, then restart kukkiri. Or download the model's folder
+  from [Hugging Face](https://huggingface.co/treehog/kukkiri/tree/main) by hand into one folder and pick it as
+  **Weights folder** in Advanced.
 - **"ran out of system memory" with kiyo-ltx:** close other programs and let Windows manage the page file size
   (System Properties → Advanced → Performance Settings → Advanced → Virtual memory).
 - **GPU memory:** kukkiri sets `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.7` so PyTorch hands unused GPU

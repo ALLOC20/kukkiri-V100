@@ -52,6 +52,13 @@ docker run --rm --gpus all -v "$PWD:/data" -v "$PWD/weights:/weights" -e KUKKIRI
 `./install.sh --gui` also installs the desktop app; start it with `.venv/bin/kukkiri-gui` (or `kukkiri-gui` after
 `source .venv/bin/activate`). It works as described in the [Windows guide](windows.md).
 
+## Faster kiyo-ltx kernels (optional)
+
+With the [comfy-kitchen](https://github.com/Comfy-Org/comfy-kitchen) package installed in kukkiri's environment
+(`pip install comfy-kitchen`), kiyo-ltx runs its self-attention and the VAE's convolutions on comfy-kitchen's kernels,
+which is faster on some GPUs. The output differs very slightly. The log says `self-attention on comfy-kitchen's int8
+kernel` when they are used; `KUKKIRI_LTX_KITCHEN=0` turns them off.
+
 ## Several GPUs
 
 `--gpu 1` picks one GPU (numbered as in `nvidia-smi`). `--gpus 0,1` (or `all`) restores each video split across

@@ -10,6 +10,12 @@ from pathlib import Path
 VERSION = "v4"
 BASE = "https://huggingface.co/treehog/kukkiri/resolve/main"
 BASE_URL: str | None = f"{BASE}/{VERSION}"
+
+
+def _base() -> str:
+    from kukkiri.constants import hf_hub
+
+    return BASE.replace("https://huggingface.co", hf_hub(), 1)
 RELEASES = {
     "v4": ("seg_medium", {
         "detector.safetensors": ("detector.safetensors", 141176868, "43a37ca65c3d6a6d8cca9c2feb8e5621b908bb085a718208f790a62ccb821327"),
@@ -56,8 +62,11 @@ def version_of(model: str | None) -> str:
 
 
 def pending_bytes(version: str = VERSION, dest: Path | None = None) -> int:
-    return sum(size for local, size, _ in RELEASES[version][1].values()
-               if dest is None or not (Path(dest) / local).is_file() or (Path(dest) / local).stat().st_size != size
+    def there(name: str, local: str, size: int) -> bool:
+        return any(p.is_file() and p.stat().st_size == size for p in [Path(dest) / local, *_by_hand(dest, version, name)])
+
+    return sum(size for name, (local, size, _) in RELEASES[version][1].items()
+               if dest is None or not there(name, local, size)
                if NEEDS_ONNX or not local.endswith(".onnx"))
 
 
@@ -107,6 +116,73 @@ def _sha256(path: Path) -> str:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _by_hand(folder: Path, version: str, name: str) -> list[Path]:
+    return [Path(folder) / sub / f"kiyo-{version}-{name}" for sub in ("", version)]
+
+
+def _adopt(target: Path, sources: list[Path], size: int, sha: str, log) -> bool:
+    for src in (p for p in sources if p.is_file() and p.stat().st_size == size):
+        log(f"found {src}, checking it ({size / 1e6:.0f} MB)")
+        if _sha256(src) != sha:
+            log(f"{src} does not match the release (damaged or incomplete): not used")
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_symlink():
+                target.symlink_to(src.resolve())
+            else:
+                src.replace(target)
+        except OSError as e:
+            log(f"could not move {src} to {target} ({e}): not used")
+            continue
+        return True
+    return False
+
+
+def _onnx_fits(dest: Path, version: str, local: str) -> bool:
+    det = (Path(local).parent.parent / "detector.safetensors").as_posix()
+    want = next(sha for d, _, sha in RELEASES[version][1].values() if d == det)
+    path = Path(dest) / det
+    if not path.is_file() or _sha256(path) != want:
+        return False
+    _drop_stale_derived(path.parent)
+    return True
+
+
+def _stamp_release_onnx(dest: Path, version: str) -> None:
+    table = RELEASES[version][1].values()
+    for local, _, sha in table:
+        onnx, det = Path(dest) / local, Path(dest) / Path(local).parent.parent / "detector.safetensors"
+        if not local.endswith(".onnx") or not onnx.is_file() or not det.is_file() or (det.parent / STAMP).is_file():
+            continue
+        want = next(h for d, _, h in table if Path(dest) / d == det)
+        if _sha256(onnx) == sha and _sha256(det) == want:
+            (det.parent / STAMP).write_text(want + "\n")
+
+
+def _no_onnx(det: Path, version: str, dest: Path) -> RuntimeError:
+    return RuntimeError(f"{det} is not kiyo-{version}'s detector and has no exported ONNX next to it, which this system "
+                        "cannot make. Pick an empty Weights folder for the published model, or run kukkiri "
+                        f"download-weights \"{dest}\" --model kiyo-{version} to replace the files that differ")
+
+
+def adopt(dest: Path, version: str = VERSION, log=print, roots=None) -> list[str]:
+    dest, got = Path(dest), []
+    for name, (local, size, sha) in RELEASES[version][1].items():
+        target = dest / local
+        det = target.parent.parent if local.endswith(".onnx") else target.parent
+        if target.is_file() or (local.endswith(".onnx") and not NEEDS_ONNX):
+            continue
+        if (det / "detector.pth").is_file() and not (det / STAMP).is_file():
+            continue
+        if local.endswith(".onnx") and not _onnx_fits(dest, version, local):
+            continue
+        sources = [p for r in roots or (dest,) for p in _by_hand(r, version, name)]
+        if _adopt(target, sources, size, sha, log):
+            got.append(local)
+    return got
 
 
 def verify(dest: Path, version: str = VERSION) -> list[str]:
@@ -168,22 +244,47 @@ def _fetch(url: str, part: Path, size: int, log, retries: int = RETRIES, wait_s:
     return h, got
 
 
-def download(dest: Path, base_url: str | None = None, log=print, version: str = VERSION) -> None:
-    base = (base_url or f"{BASE}/{version}").rstrip("/")
+def download(dest: Path, base_url: str | None = None, log=print, version: str = VERSION, roots=None,
+             repair: bool = False) -> None:
+    base = (base_url or f"{_base()}/{version}").rstrip("/")
     if not base:
         raise RuntimeError("no download location; pass it with --base-url")
     dest = Path(dest)
+    for d in (dest, dest / RESTORE_DIR):
+        if (d / "detector.pth").is_file() and not (d / STAMP).is_file():
+            raise RuntimeError(f"{d} holds your own trained detector (detector.pth): kukkiri does not download into it. "
+                               "Pick an empty Weights folder for the published model, or add the missing files yourself")
     dest.mkdir(parents=True, exist_ok=True)
-    todo = verify(dest, version)
+    adopt(dest, version, log, roots)
+    _stamp_release_onnx(dest, version)
     table = files(version)
+    todo = verify(dest, version) if repair else [n for n, (local, _, _) in table.items() if not (dest / local).is_file()
+                                                  and (NEEDS_ONNX or not local.endswith(".onnx"))]
+    if sys.platform == "win32" and not repair:
+        for local in (table[n][0] for n in todo if table[n][0].endswith(".onnx")):
+            det = dest / Path(local).parent.parent / "detector.safetensors"
+            if det.is_file() and not _onnx_fits(dest, version, local):
+                raise _no_onnx(det, version, dest)
+    if todo:
+        log(f"not in {dest} yet: " + ", ".join(f"{name} (as {table[name][0]})" for name in todo))
     for name in todo:
         local, size, sha = table[name]
-        if local.endswith(".onnx"):
-            _drop_stale_derived((dest / local).parent.parent)
+        if local.endswith(".onnx") and not _onnx_fits(dest, version, local):
+            det = dest / Path(local).parent.parent / "detector.safetensors"
+            if sys.platform != "win32":
+                log(f"{name}: not taken, {det} is not kiyo-{version}'s detector (its own ONNX is made instead)")
+                continue
+            raise _no_onnx(det, version, dest)
         part = dest / f"{local}.part"
         part.parent.mkdir(parents=True, exist_ok=True)
         log(f"downloading {name} ({size / 1e6:.0f} MB)")
-        h, got = _fetch(f"{base}/{name}", part, size, log)
+        try:
+            h, got = _fetch(f"{base}/{name}", part, size, log)
+        except RuntimeError as e:
+            left = ", ".join(todo[todo.index(name):])
+            page = base.replace("/resolve/", "/tree/")
+            raise RuntimeError(f"{e}. Still missing: {left}. Without a connection, download them from {page} "
+                               f"into {dest} and start again") from e
         print(file=sys.stderr)
         if got != size or h.hexdigest() != sha:
             part.unlink(missing_ok=True)
@@ -194,6 +295,9 @@ def download(dest: Path, base_url: str | None = None, log=print, version: str = 
             urllib.request.urlopen(f"{base[: -len(version) - 1]}/config.json", timeout=10).close()
         except OSError:
             pass
+    differ = [] if repair else [n for n in verify(dest, version) if (dest / table[n][0]).is_file()]
+    if differ:
+        log(f"kept, though they differ from kiyo-{version}: {', '.join(differ)} (download-weights replaces them)")
     log(f"weights kiyo-{version} ready in {dest}")
 
 
@@ -282,9 +386,14 @@ def fetch_lora(weights_dir: Path, version: str, log=print) -> Path:
     dest = lora_path(weights_dir)
     if dest.is_file() and dest.stat().st_size == size:
         return dest
+    if dest.is_file():
+        raise RuntimeError(f"{dest} is not kiyo-{version}'s adapter (another size); move it aside to download the "
+                           "published one")
+    if _adopt(dest, _by_hand(weights_dir, version, "lora.safetensors"), size, sha, log):
+        return dest
     part = dest.with_name(f"{LORA_FILE}.part")
     log(f"downloading the kiyo-ltx adapter for --ltx-strength ({size / 1e9:.1f} GB, once)")
-    h, got = _fetch(f"{BASE}/{version}/kiyo-{version}-lora.safetensors", part, size, log)
+    h, got = _fetch(f"{_base()}/{version}/kiyo-{version}-lora.safetensors", part, size, log)
     print(file=sys.stderr)
     if got != size or h.hexdigest() != sha:
         part.unlink(missing_ok=True)

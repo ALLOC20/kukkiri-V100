@@ -2,6 +2,15 @@
 PUBLIC_REPO = "treehog2/kukkiri"
 
 HF_REPO = "treehog/kukkiri"
+
+
+def hf_hub() -> str:
+    import os
+
+    endpoint = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
+    if not endpoint:
+        return "https://huggingface.co"
+    return endpoint if "://" in endpoint else f"https://{endpoint}"
 DISCORD_INVITES = (
     "https://discord.gg/n5j4seQaTS",
 )

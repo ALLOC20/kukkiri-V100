@@ -12,7 +12,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from kukkiri.constants import HF_REPO, PUBLIC_REPO
+from kukkiri.constants import HF_REPO, PUBLIC_REPO, hf_hub
 
 LATEST_URL = f"https://api.github.com/repos/{PUBLIC_REPO}/releases/latest"
 URL_ENV = "KUKKIRI_UPDATE_URL"
@@ -63,7 +63,7 @@ ANNOUNCE_ENV = "KUKKIRI_ANNOUNCE_URL"
 
 
 def announce_url() -> str:
-    return os.environ.get(ANNOUNCE_ENV) or ANNOUNCE_URL
+    return os.environ.get(ANNOUNCE_ENV) or ANNOUNCE_URL.replace("https://huggingface.co", hf_hub(), 1)
 
 
 @dataclass
@@ -101,7 +101,7 @@ def parse(api: dict) -> Release | None:
         return None
     v = tag.lstrip("v")
     rel = Release(v, str(api.get("body") or ""), str(api.get("html_url") or ""),
-                  setup_url=f"https://huggingface.co/{HF_REPO}/resolve/main/windows/kukkiri-setup-{v}.exe")
+                  setup_url=f"{hf_hub()}/{HF_REPO}/resolve/main/windows/kukkiri-setup-{v}.exe")
     for a in api.get("assets") or []:
         name, digest = str(a.get("name") or ""), str(a.get("digest") or "")
         sha = digest[len("sha256:"):] if digest.startswith("sha256:") else None
