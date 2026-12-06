@@ -149,6 +149,8 @@ How kukkiri works: [docs/how-it-works.md](docs/how-it-works.md).
   app, `--ltx-strength 0.7` on the command line). Lower values invent less detail but restore less firmly.
 - **Some mosaic is left, often faint or in dark scenes:** set the detection sensitivity to High (Advanced, or
   `--sensitivity high`).
+- **Windows, "ran out of system memory" with kiyo-ltx:** close other programs and let Windows manage the page file
+  size.
 
 Questions and results: [Discussions](https://github.com/treehog2/kukkiri/discussions). Bugs:
 [Issues](https://github.com/treehog2/kukkiri/issues); please include the log (the app's **Save log**, or the run's log

@@ -194,6 +194,8 @@ wrong.
   and restore that video again. Lower values invent less detail but restore less firmly.
 - **Some mosaic is left, often faint or in dark scenes:** set **Detection sensitivity** (in Advanced) to **High** and
   restore that video again.
+- **"ran out of system memory" with kiyo-ltx:** close other programs and let Windows manage the page file size
+  (System Properties → Advanced → Performance Settings → Advanced → Virtual memory).
 - **GPU memory:** kukkiri sets `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.7` so PyTorch hands unused GPU
   memory back on long runs. To turn it off, run `setx PYTORCH_CUDA_ALLOC_CONF backend:native` in a Command Prompt and
   restart kukkiri (`setx PYTORCH_CUDA_ALLOC_CONF ""` undoes it).

@@ -115,6 +115,13 @@ LTX_STAGED_BIG_GB = 20
 LTX_STAGED_RAM_GB = 24
 
 
+def _ltx_map_blocks() -> bool:
+    if os.environ.get("KUKKIRI_LTX_MAP") != "1":
+        return False
+    logger.info("kiyo-ltx: the streamed model blocks are read from the model file (KUKKIRI_LTX_MAP=1)")
+    return True
+
+
 def _windows_ram_gb() -> float | None:
     if os.name != "nt":
         return None
@@ -259,6 +266,7 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
         if _ltx_staged(big):
             restorer.ltx = None
             restorer.make_ltx = lambda: LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=0,
+                                                    map_blocks=_ltx_map_blocks(),
                                                     **_ltx_strength(weights_dir, cfg))
         else:
             restorer.ltx = LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=_ltx_resident_blocks(),

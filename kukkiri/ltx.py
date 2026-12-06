@@ -27,6 +27,9 @@ class Int8Linear(torch.nn.Module):
         self.register_buffer("weight", torch.empty(out_features, in_features, dtype=torch.int8))
         self.register_buffer("weight_scale", torch.empty(out_features, dtype=torch.float32))
         self.bias = torch.nn.Parameter(torch.empty(out_features, dtype=torch.bfloat16), False) if bias else None
+        self.register_buffer("lora_a", None)
+        self.register_buffer("lora_b", None)
+        self.lora_scale = 0.0
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         rows = x.reshape(-1, x.shape[-1])
@@ -36,6 +39,8 @@ class Int8Linear(torch.nn.Module):
             s = rows.abs().amax(-1, keepdim=True).float().clamp_min(1e-8) / 127.0
             q = (rows.float() / s).round().clamp(-127, 127).to(torch.int8)
             y = torch._int_mm(q, self.weight.t()).float() * s * self.weight_scale
+        if self.lora_a is not None:
+            y = y + (rows.to(self.lora_a.dtype) @ self.lora_a.t() @ self.lora_b.t()).float() * self.lora_scale
         y = y.to(x.dtype)
         if self.bias is not None:
             y = y + self.bias
@@ -124,17 +129,33 @@ class _HostPark:
         torch._C._host_emptyCache()
 
 
-def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False) -> dict[str, torch.Tensor]:
+def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False,
+                    mapped: bool = False) -> dict[str, torch.Tensor]:
     out, park = {}, _HostPark()
     with open(path, "rb") as f:
         header, _, base = _header(f)
+        view = None
+        if mapped:
+            import mmap
+            import warnings
+
+            view = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         for name, info in sorted(header.items(), key=lambda kv: kv[1]["data_offsets"][0]):
             a, b = info["data_offsets"]
+            if view is not None and on_host(name) and info["dtype"] == "I8" and b > a:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    t = torch.frombuffer(view, dtype=torch.int8, count=b - a, offset=base + a)
+                out[name] = t.reshape(info["shape"])
+                continue
             f.seek(base + a)
             buf = bytearray(f.read(b - a))
             t = torch.frombuffer(buf, dtype=_DTYPES[info["dtype"]]) if b > a else torch.empty(0, dtype=_DTYPES[info["dtype"]])
             t = t.reshape(info["shape"])
-            out[name] = park(t) if on_host(name) else t.to(device)
+            if not on_host(name):
+                out[name] = t.to(device)
+            else:
+                out[name] = t if view is not None else park(t)
             del buf, t
     park.release()
     return out
@@ -236,26 +257,30 @@ def _stream_blocks(blocks: torch.nn.ModuleList, keep: int, device: torch.device)
     torch.cuda.empty_cache()
 
 
-def _merge_adapter(state: dict, adapter: Path, extra: float, device: torch.device) -> None:
+def _merge_adapter(state: dict, adapter: Path, extra: float, device: torch.device, unmerged: dict | None = None) -> None:
     if not Path(adapter).is_file():
         raise RuntimeError(f"the kiyo-ltx adapter is missing ({adapter}); it downloads with --ltx-strength")
     done = 0
     with open(adapter, "rb") as f:
         table, _, base = _header(f)
 
-        def read(key: str) -> torch.Tensor:
+        def read(key: str, raw: bool = False) -> torch.Tensor:
             info = table.get(key)
             if info is None:
                 raise RuntimeError(f"the kiyo-ltx adapter does not fit this model ({key} missing)")
             a, b = info["data_offsets"]
             f.seek(base + a)
             t = torch.frombuffer(bytearray(f.read(b - a)), dtype=_DTYPES[info["dtype"]]).reshape(info["shape"])
-            return t.to(device, torch.float32)
+            return t if raw else t.to(device, torch.float32)
 
         for a_key in [k for k in table if k.endswith(".lora_A.weight")]:
             name = a_key.removeprefix("diffusion_model.").removesuffix(".lora_A.weight")
             if f"{name}.weight" not in state:
                 raise RuntimeError(f"the kiyo-ltx adapter does not fit this model ({name})")
+            if unmerged is not None and f"{name}.weight_scale" in state and state[f"{name}.weight"].device.type == "cpu":
+                unmerged[name] = (read(a_key, raw=True), read(a_key.replace("lora_A", "lora_B"), raw=True))
+                done += 1
+                continue
             _merge_pair(state, name, read(a_key.replace("lora_A", "lora_B")) @ read(a_key) * extra, device)
             done += 1
     if device.type == "cuda":
@@ -282,7 +307,7 @@ def _merge_pair(state: dict, name: str, delta: torch.Tensor, device: torch.devic
 
 
 def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
-                      adapter: tuple[Path, float] | None = None) -> torch.nn.Module:
+                      adapter: tuple[Path, float] | None = None, mapped: bool = False) -> torch.nn.Module:
     from ltx_core.model.transformer import LTXVideoOnlyModelConfigurator
     from ltx_core.model.transformer.model import X0Model
 
@@ -294,9 +319,10 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
         parts = name.removeprefix(PREFIX).split(".")
         return keep is not None and parts[0] == "transformer_blocks" and int(parts[1]) >= keep
 
-    state = {k.removeprefix(PREFIX): v for k, v in _read_to_device(path, device, on_host).items()}
+    state = {k.removeprefix(PREFIX): v for k, v in _read_to_device(path, device, on_host, mapped).items()}
+    unmerged: dict = {}
     if adapter is not None:
-        _merge_adapter(state, adapter[0], adapter[1], device)
+        _merge_adapter(state, adapter[0], adapter[1], device, unmerged if mapped else None)
     for name, mod in list(model.named_modules()):
         if isinstance(mod, torch.nn.Linear) and f"{name}.weight_scale" in state:
             parent, _, child = name.rpartition(".")
@@ -304,6 +330,11 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
                 q = Int8Linear(mod.in_features, mod.out_features, mod.bias is not None)
             setattr(model.get_submodule(parent), child, q)
     model.load_state_dict(state, strict=True, assign=True)
+    for name, (a, b) in unmerged.items():
+        layer = model.get_submodule(name)
+        layer.register_buffer("lora_a", a)
+        layer.register_buffer("lora_b", b)
+        layer.lora_scale = adapter[1]
     for t in list(model.parameters()) + list(model.buffers()):
         if t.is_meta:
             raise RuntimeError("transformer tensor missing from the weights file")
@@ -382,7 +413,8 @@ class LtxRestorer:
     canvas = 512
 
     def __init__(self, weights_dir: str | Path, device: str = "cuda", compile: bool = True,
-                 resident_blocks: int | None = None, strength: float = 1.0, adapter: Path | None = None) -> None:
+                 resident_blocks: int | None = None, strength: float = 1.0, adapter: Path | None = None,
+                 map_blocks: bool = False) -> None:
         from ltx_core.model.video_vae.memory_efficient_decode import disable_memory_efficient_decode
         from ltx_pipelines.utils.blocks import ImageConditioner, VideoDecoder
 
@@ -393,14 +425,14 @@ class LtxRestorer:
 
         health.pinned.update(bytes=0, refused="")
         self.weights_dir, self.compiled, self.resident_blocks = weights_dir, compile, resident_blocks
-        self.strength, self.adapter = strength, adapter
+        self.strength, self.adapter, self.map_blocks = strength, adapter, map_blocks
         self.device, self.dtype = torch.device(device), torch.bfloat16
         older = torch.cuda.get_device_capability(self.device)[0] < 8
         self.vae_dtype = torch.float16 if older else self.dtype
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
             self.model = _load_transformer(tr, self.device, resident_blocks,
-                                           (adapter, strength - 1.0) if strength != 1.0 else None)
+                                           (adapter, strength - 1.0) if strength != 1.0 else None, map_blocks)
         except MemoryError as e:
             raise MemoryError("kiyo-ltx ran out of system memory: on this GPU it keeps part of the model in RAM (up to about "
                               "12 GB). Close other programs, or use kiyo-v4") from e
@@ -433,7 +465,7 @@ class LtxRestorer:
         except torch.OutOfMemoryError:
             raise
         except Exception as e:
-            if not self.compiled:
+            if not self.compiled or "OUT_OF_MEMORY" in str(e) or "out of memory" in str(e):
                 raise
             failed = str(e).strip().splitlines()[-1][:300]
         if failed is not None:
@@ -447,7 +479,7 @@ class LtxRestorer:
             torch.cuda.empty_cache()
             torch._C._host_emptyCache()
             self.__init__(self.weights_dir, str(self.device), compile=False, resident_blocks=self.resident_blocks,
-                          strength=self.strength, adapter=self.adapter)
+                          strength=self.strength, adapter=self.adapter, map_blocks=self.map_blocks)
             self._warming = True
             self._warm_clips(n_frames)
         torch.cuda.synchronize()

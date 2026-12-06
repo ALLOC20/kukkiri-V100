@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.3
+
+### Fixes
+
+- GPU memory limit errors are reported as the limit, not as system memory, and the details always go into the log
+- kiyo-ltx frees locked memory between passes
+
 ## 0.15.2
 
 ### New

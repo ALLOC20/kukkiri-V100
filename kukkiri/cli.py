@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -506,6 +507,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
         if not existed and not gpus:
             Path(dst).unlink(missing_ok=True)
         if _out_of_ram(e):
+            print("\n" + "".join(traceback.format_exception(e))[-4000:], file=sys.stderr)
             raise MemoryError("kukkiri ran out of system memory (RAM and page file). Close other programs, enlarge the "
                               "page file, or use kiyo-v4") from e
         why = _explain(e)
@@ -596,7 +598,30 @@ def _out_of_ram(e: BaseException) -> bool:
         return False
     if "cuMemHostAlloc" in str(e):
         return True
-    return isinstance(e, torch.OutOfMemoryError) and torch.cuda.mem_get_info()[0] > 2 * 2**30
+    if not isinstance(e, torch.OutOfMemoryError):
+        return False
+    text = str(e)
+    asked, free = _oom_bytes(text, r"Tried to allocate {}"), _oom_bytes(text, r"of which {} is free")
+    if free is None:
+        free = torch.cuda.mem_get_info()[0]
+    allowed = _oom_bytes(text, r"{} allowed")
+    from kukkiri import limits
+
+    if allowed is None and limits.gpu_gb(1e9) < 1e9:
+        return False
+    if allowed is not None:
+        held = [_oom_bytes(text, p) for p in (r"{} is allocated by PyTorch", r"{} is reserved by PyTorch but unallocated")]
+        if asked is None or None in held or sum(held) + asked > allowed:
+            return False
+    return free > 2 * 2**30
+
+
+_OOM_UNITS = {"bytes": 1, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
+
+
+def _oom_bytes(text: str, pattern: str) -> float | None:
+    m = re.search(pattern.format(r"([\d.]+) (bytes|KiB|MiB|GiB)"), text)
+    return float(m[1]) * _OOM_UNITS[m[2]] if m else None
 
 
 def _check(args) -> int:

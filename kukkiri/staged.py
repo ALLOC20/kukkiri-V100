@@ -177,3 +177,4 @@ def release_gpu() -> None:
 
     gc.collect()
     torch.cuda.empty_cache()
+    torch._C._host_emptyCache()
