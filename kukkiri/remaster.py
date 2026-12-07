@@ -5,6 +5,7 @@ import importlib.util
 import json
 import logging
 import os
+import sys
 import queue
 import shutil
 import tempfile
@@ -103,6 +104,51 @@ def _small_card() -> bool:
     import torch
 
     return torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory < 7.5 * 2**30
+
+
+FREE_MARGIN_GB = float(os.environ.get("KUKKIRI_FREE_MARGIN_GB", "0.25"))
+CAP_ROOM_GB = 2.0
+
+
+def _cap_to_free() -> float | None:
+    import torch
+
+    if not torch.cuda.is_available() or os.environ.get("KUKKIRI_LAST_PASS_CAP") == "0":
+        return None
+    prior = torch.cuda.get_per_process_memory_fraction()
+    torch.cuda.empty_cache()
+    free, _ = torch.cuda.mem_get_info()
+    total = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+    cap = torch.cuda.memory_reserved() + free - FREE_MARGIN_GB * 2**30
+    if cap / total >= prior:
+        return None
+    if cap < torch.cuda.memory_allocated() + CAP_ROOM_GB * 2**30:
+        logger.info(f"last pass: not capped ({free / 2**30:.1f} GB free on the card, too little for a cap)")
+        return None
+    torch.cuda.set_per_process_memory_fraction(cap / total)
+    logger.info(f"last pass: PyTorch capped at {cap / 2**30:.1f} GB ({free / 2**30:.1f} GB free on the card)")
+    return prior
+
+
+def _uncap(prior: float | None) -> None:
+    if prior is None:
+        return
+    try:
+        import torch
+
+        torch.cuda.set_per_process_memory_fraction(prior)
+    except Exception as e:
+        logger.warning(f"could not lift the last pass's memory cap: {e}")
+
+
+def _decode_batch(hw: tuple[int, int]) -> int:
+    import torch
+
+    from kukkiri import limits
+
+    if hw[0] * hw[1] <= 1920 * 1080 or not torch.cuda.is_available():
+        return 32
+    return 8 if limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30) < LTX_STAGED_BIG_GB else 32
 
 
 def _frame_budget() -> int:
@@ -602,11 +648,14 @@ def _remaster_once(
         fps, n_frames = fps / stride, -(-n_frames // stride)
     rng = {"start": frame_range[0], "end": frame_range[1]} if frame_range else {}
     window = max(CLIP, min_length - 1) + gap + 32
+    capped = None
     try:
         if device.pick() is Device.CUDA:
             _check_frame_room(scale_to or (height, int(info.get("width") or 0)), window)
             frames = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=_frame_budget(),
-                                      min_window=window, **rng)
+                                      min_window=window, **rng,
+                                      batch=_decode_batch(scale_to or (height, int(info.get("width") or 0)))
+                                      if getattr(restorer, "make_ltx", None) is not None else 32)
         else:
             os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "2")
             frames = FfmpegFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=_frame_budget(), ffmpeg=ffmpeg)
@@ -747,6 +796,7 @@ def _remaster_once(
                 progress(ProgressEvent(STAGED_SPANS["remaster"][0], "preparing", 0, n_frames))
             health.set_progress("loading kiyo's GPU engines (the first run builds them)")
             restorer.warm(CANVAS_SIZE)
+            capped = _cap_to_free()
             source = JobSource(len(frames), maxsize=256)
 
             def replay():
@@ -777,11 +827,15 @@ def _remaster_once(
         if n_frames and pstats["n_frames"] < n_frames - max(2, round(fps)):
             raise SourceTruncated(pstats["n_frames"], n_frames, fps)
         writer.close()
+        _uncap(capped)
     except BaseException as e:
         logger.error(
             f"remaster failed after {done} frames written ({getattr(frames, 'decoded', '?')} decoded, "
             f"{n_frames} expected)"
         )
+        if "out of memory" in str(e).lower():
+            print("\nerror: ran out of memory (details follow)", file=sys.stderr, flush=True)
+        _uncap(capped)
         frames.stop()
         if source is not None:
             source.abort()

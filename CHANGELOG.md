@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.5
+
+### Fixes
+
+- kiyo-ltx on smaller GPUs uses less GPU memory in its last pass, so it is much less likely to run out there, and an out-of-memory error is now logged before the cleanup
+
 ## 0.15.4
 
 ### New
