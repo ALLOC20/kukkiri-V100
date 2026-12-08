@@ -7,13 +7,16 @@
 
 ### V100 Speed & VRAM at a Glance (`Tesla V100-SXM2-16GB`)
 
-#### 1. End-to-End Real Video (`kiyo-ltx-v1`, `1920×1080`, `one pass`, `0/48` Resident Blocks)
+#### 1. End-to-End Real Video (`kiyo-ltx-v1`, `1920×1080`, `one pass`)
 
-| Test Video | GPU & Bus | Restored Frames | Inference Time (`done`) | Total Wall (`time`) | Speed / LTX Clip | Card VRAM (Peak / Steady) |
+| Test Video | GPU & Config | Restored Frames | Inference Time (`done`) | Total Wall (`time`) | Speed / LTX Clip | Card VRAM (Peak / Range) & RAM |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`test1.mp4`** (`60 s`, 100% mosaic) | GPU 1 (`PCIe 3.0 x16`) | `1931 / 1931` | **`298 s` (`4m58s`)** | `5m25.25s` | **`8–9 fps`** | `—` |
-| **`test2.mp4`** (`10 min`, 55.6% mosaic) | GPU 1 (`PCIe 3.0 x16`) | `11,721 / 17,983` | **`1550 s` (`25m50s`)** | `26m14.80s` | **`~11.6 fps`** (`7.4–9.6 s`/clip) | **`11.9 GB` / `6.1–8.1 GB`** |
-| **`test1.mp4`** (`60 s`, GPU 1 busy) | GPU 0 (`PCIe 3.0 x8`) | `1931 / 1931` | **`317 s` (`5m17s`)** | `5m45.75s` | **`8 fps`** (`10.5 s`/clip) | `6.6 / 15.8 GB` steady |
+| **`test3.mp4`** (`8553 s` / `2h22m`, 47.7% mosaic) | `GPU 1+0` (`x16`+`x8`, `16/48` blocks, `1.5 GB` budget) | `134,052 / 256,329` (`11/11` parts) | **`11,047 s` (`3h04m07s`)** | `184m37.11s` | **`~23.1 fps`** (`7.0–10.2 s` GPU 1, `7.4–11.0 s` GPU 0) | **`15.5 GB`** peak (`8.6–14.3 GB`), `8.0 GB` locked RAM/proc |
+| **`test2.mp4`** (`600 s` / `10 min`, 55.6% mosaic) | `GPU 1` (`PCIe 3.0 x16`, `0/48` blocks) | `11,721 / 17,983` | **`1550 s` (`25m50s`)** | `26m14.80s` | **`~11.6 fps`** (`7.4–9.6 s`/clip) | **`11.9 GB`** peak (`6.1–8.1 GB` steady), `12.0 GB` locked RAM |
+| **`test1.mp4`** (`60 s`, 100% mosaic) | `GPU 1` (`PCIe 3.0 x16`, `0/48` blocks) | `1931 / 1931` | **`298 s` (`4m58s`)** | `5m25.25s` | **`8–9 fps`** | `—` |
+| **`test1.mp4`** (`60 s`, GPU 1 busy) | `GPU 0` (`PCIe 3.0 x8`, `0/48` blocks) | `1931 / 1931` | **`317 s` (`5m17s`)** | `5m45.75s` | **`8 fps`** (`10.5 s`/clip) | `6.6 / 15.8 GB` steady |
+
+> `16/48` run settings: `KUKKIRI_LTX_RESIDENT_BLOCKS=16 KUKKIRI_FRAME_BUDGET_GB=1.5 KUKKIRI_PRIMARY_BATCH=1` (prevents default `6 GB` budget / batch `8` fallback; saves `4.0 GB` locked host RAM per worker, zero OOM over `3+` hours).
 
 #### 2. Component Speedups vs Alternatives (`Tesla V100-SXM2-16GB`)
 
