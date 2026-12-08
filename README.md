@@ -2,10 +2,98 @@
 
 # kukkiri (V100 Fork)
 
-> **V100 (`sm70`) Fork — based on upstream `treehog2/kukkiri` `v0.15.5`**:
-> - **Volta W8A16 CUDA Kernel** (`kukkiri/w8a16.py`, `kukkiri/w8a16_volta.cu`): INT8 weights dequantized on-the-fly for FP16 TensorCore GEMM, wrapped with `torch.library.custom_op` for `torch.compile`.
-> - **V100 FP16 & Precision Fixes** (`kukkiri/ltx.py`): `torch.float16` default on `sm < 7.5`, `FP16_ENCODER_FP32_FROM = 7` (FP32 from layer 7 onward to prevent NaNs), lightweight `vector_norm` `_fp32_norms` (~2 GB peak VRAM savings), and eager VAE on `sm < 7.5` (avoids PyTorch 2.14 3D conv stride issue while keeping Transformer compiled).
-> - **Volta Compatibility & Pipeline Speedups**: TensorRT disabled on `sm < 7.5` (`kukkiri/remaster.py`), `expandable_segments:True` allocator (`kukkiri/__init__.py`), vectorized detector `_model_input`, 8-thread `blend_mask` prefetch (`kukkiri/streaming.py`), async batch feed (`kukkiri/staged.py`), and subprocess keyframe check (`kukkiri/cli.py`).
+> **NVIDIA Tesla V100 (`sm70`, 16 GB) Fork of [`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) `v0.15.5`**
+> Native FP16 TensorCore `W8A16` kernel + zero-OOM `one pass` (`staged=False`) execution for `kiyo-ltx-v1` and `kiyo-v4`.
+
+### V100 Speed & VRAM at a Glance (`Tesla V100-SXM2-16GB`)
+
+#### 1. End-to-End Real Video (`kiyo-ltx-v1`, `1920×1080`, `one pass`, `0/48` Resident Blocks)
+
+| Test Video | GPU & Bus | Restored Frames | Inference Time (`done`) | Total Wall (`time`) | Speed / LTX Clip | Card VRAM (Peak / Steady) |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`test1.mp4`** (`60 s`, 100% mosaic) | GPU 1 (`PCIe 3.0 x16`) | `1931 / 1931` | **`298 s` (`4m58s`)** | `5m25.25s` | **`8–9 fps`** | `—` |
+| **`test2.mp4`** (`10 min`, 55.6% mosaic) | GPU 1 (`PCIe 3.0 x16`) | `11,721 / 17,983` | **`1550 s` (`25m50s`)** | `26m14.80s` | **`~11.6 fps`** (`7.4–9.6 s`/clip) | **`11.9 GB` / `6.1–8.1 GB`** |
+| **`test1.mp4`** (`60 s`, GPU 1 busy) | GPU 0 (`PCIe 3.0 x8`) | `1931 / 1931` | **`317 s` (`5m17s`)** | `5m45.75s` | **`8 fps`** (`10.5 s`/clip) | `6.6 / 15.8 GB` steady |
+
+#### 2. Component Speedups vs Alternatives (`Tesla V100-SXM2-16GB`)
+
+| Component | Baseline / Alternative | Optimized V100 (`sm70`) | Speedup & Impact |
+| --- | --- | --- | --- |
+| **Transformer `Int8Linear` (`4096×4096`)** | `12.464 ms` (BF16) / `9.798 ms` (FP32) | **`1.674 ms`** (`w8a16_volta`) | **`7.45×`** vs BF16 · **`5.85×`** vs FP32 |
+| **LTX `17×512×512` Clip (`color_bars`)** | `8.801 s` (true BF16, eager) | **`2.677 s`** (compiled `w8a16` + FP16 norm) | **`3.29×`** faster · `MAE <= 0.79/255` |
+| **Transformer Norm Optimization (6 patterns)** | `3.799 s` avg (wrapped `RMSNorm`/`LayerNorm`) | **`2.647 s` avg** (`2.595–2.677 s` on 7 patterns) | **`30.3%` faster** (`Command Buffer Full` fixed) |
+| **VAE Encoder (`17×512×512`)** | `1641–1893 ms` (FP32) / `552–575 ms` (`from=5`) | **`403.9–415.6 ms`** (`from=7`) | **`4.06×–4.56×`** vs FP32 · **`~1.36×`** vs upstream |
+| **VAE Round-Trip (`Encode+Decode`)** | `1803–1959 ms` · `4066–4117 MiB` (FP32) | **`359.5–386.6 ms`** · `3592–3618 MiB` | **`5.0×–5.3×`** faster · `PSNR 56.5–77.2 dB` |
+| **Decoder Tiled Decode VRAM** | `3.05 GiB` (`3.43 GiB` res., `1.589 s`) | **`1.72 GiB`** (`1.91 GiB` res., `1.215 s`) | **`-1.33 GiB` VRAM** · **`1.31×`** faster · `0` NaN |
+
+---
+
+### Why FP16 Replaces BF16 & Why Encoder Layers 7–8 Stay FP32
+
+```text
+Input ([-1,1], FP16) ─▶ Encoder down_blocks[0..6] (FP16 TensorCores, max |x| = 849.45)
+                             │
+                             ▼  1024-ch 3D conv amplifies ~287× ─▶ 181k–228k (> 65,504 FP16 max!)
+                        Encoder down_blocks[7..8] + conv_norm_out/conv_out (Promoted to FP32, 0 NaN)
+                             │
+                             ▼
+                        Transformer w8a16_volta (FP16 TensorCore GEMM, FP32 scales & native RMSNorm/LayerNorm)
+                             │
+                             ▼
+                        Decoder (FP16 + tiled memory_efficient_decode + FP32 vector_norm) ─▶ Output (FP32→uint8)
+```
+
+- **Why FP16 instead of BF16**: V100 (`sm70`) only has **FP16 TensorCores** (BF16 requires Ampere `sm80+`, `torch._int_mm` INT8 requires Turing `sm75+`). TensorCores accumulate in FP32 internally; `.weight_scale`, LoRA residuals, `PixelNorm`, and PyTorch's CUDA `RMSNorm`/`LayerNorm` reductions all stay FP32.
+- **Why `FP16_ENCODER_FP32_FROM = 7`**: Activations stay `<= 849.45` through `down_blocks[6]`, then jump to **`181,384–228,528`** in `down_blocks[7..8]` (overflowing `65,504` into 100% NaN even on pure black) until `conv_norm_out` rescales back to `6.30`. Keeping `5..6` in FP16 gives **~1.36×** faster encoding than upstream's `from=5` with `0` NaNs.
+
+<details>
+<summary><strong>Detailed Benchmarks: Extreme Images & Microbenchmarks</strong></summary>
+
+#### 1. `4096×4096×4096` `Int8Linear` Microbenchmark (`GPU 0`)
+
+| Mode | Latency | Peak Alloc | Speedup vs BF16 |
+| --- | --- | --- | --- |
+| **`w8a16_volta` (CUDA bit-dequant + FP16 TensorCore `addmm`)** | **`1.674 ms`** | **`216.1 MiB`** | **`7.45×`** |
+| Naive PyTorch FP16 dequant (`w.half() * s.half()`) | `1.924 ms` | `216.2 MiB` | `6.48×` |
+| FP32 scalar CUDA-core dequant + GEMM | `9.798 ms` | `280.2 MiB` | `1.27×` |
+| BF16 scalar-emulated GEMM on V100 | `12.464 ms` | `216.2 MiB` | `1.00×` |
+
+#### 2. VAE Encoder Threshold Ablation (`17×512×512`, Extreme Patterns)
+
+| Pattern | FP32 Ref (ms) | FP32 Peak `abs_max` (`db0..6` / `db7..8`) | All-FP16 (`from=99`) | `from=8` | **`from=7` (V100)** | `from=5` (Upstream) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `black` | `1893.3` | `<=849.45` / `228,528` | `522.0 ms`, **NaN** (`163,840` bad) | `410.8 ms`, **NaN** (`163,840` bad) | **`415.6 ms`**, `0` NaN, `max_err=0.0145`, `cos=0.999993` | `566.7 ms`, `0` NaN, `max_err=0.0144`, `cos=0.999994` |
+| `white` | `1640.5` | — | `379.6 ms`, **NaN** (`163,840` bad) | `397.1 ms`, **NaN** (`163,840` bad) | **`403.9 ms`**, `0` NaN, `max_err=0.0166`, `cos=0.999996` | `551.6 ms`, `0` NaN, `max_err=0.0169`, `cos=0.999997` |
+| `checker_1px_st` | `1689.2` | — | `380.5 ms`, **NaN** (`163,840` bad) | `400.6 ms`, **NaN** (`163,840` bad) | **`405.5 ms`**, `0` NaN, `max_err=0.0113`, `cos=0.999991` | `558.5 ms`, `0` NaN, `max_err=0.0112`, `cos=0.999991` |
+| `checker_32px_st` | `1743.4` | — | `385.3 ms`, **NaN** (`163,840` bad) | `403.9 ms`, **NaN** (`163,840` bad) | **`410.9 ms`**, `0` NaN, `max_err=0.0127`, `cos=1.000002` | `561.6 ms`, `0` NaN, `max_err=0.0125`, `cos=1.000002` |
+| `neon_grid` | `1763.4` | — | `389.9 ms`, **NaN** (`163,840` bad) | `408.8 ms`, **NaN** (`163,840` bad) | **`414.0 ms`**, `0` NaN, `max_err=0.0092`, `cos=1.000004` | `562.8 ms`, `0` NaN, `max_err=0.0089`, `cos=1.000005` |
+| `binary_noise` | `1800.6` | — | `388.9 ms`, **NaN** (`163,840` bad) | `409.7 ms`, **NaN** (`163,840` bad) | **`415.3 ms`**, `0` NaN, `max_err=0.0227`, `cos=1.000002` | `574.5 ms`, `0` NaN, `max_err=0.0224`, `cos=1.000002` |
+
+<sub>In `from=99` and `from=8`, `down_blocks[7]` saturated at `65,440.0` (`491,188` non-finite), cascading to `7,864,320` non-finite in `down_blocks[8]`. `cos > 1.0` reflects float32 rounding.</sub>
+
+#### 3. Full VAE Round-Trip & Compiled `LtxRestorer` (`17×512×512`)
+
+| Pattern | VAE FP32 (`Encode+Decode`) | VAE V100 FP16 (`from=7`) | Decode PSNR vs FP32 | Full `LtxRestorer` (`compile=True`, `GPU 1`) |
+| --- | --- | --- | --- | --- |
+| `black` | `1803.0 ms` (`4066 MiB`) | **`360.6 ms`** (`3592 MiB`), `0` NaN | `73.35 dB` (`MAE=0.00035`) | **`2.618 s`**, `2.74 GiB` (`mean=76.21`) |
+| `white` | `1879.1 ms` (`4117 MiB`) | **`359.5 ms`** (`3618 MiB`), `0` NaN | `77.20 dB` (`MAE=0.00022`) | **`2.624 s`**, `2.74 GiB` (`mean=235.47`) |
+| `checker_1px_st` | `1922.6 ms` (`4117 MiB`) | **`362.7 ms`** (`3618 MiB`), `0` NaN | `66.87 dB` (`MAE=0.00067`) | **`2.606 s`**, `2.74 GiB` (`mean=145.66`) |
+| `checker_32px_st` | `—` | `—` | `—` | **`2.598 s`**, `2.74 GiB` (`mean=96.01`) |
+| `neon_grid` | `1944.1 ms` (`4117 MiB`) | **`377.2 ms`** (`3618 MiB`), `0` NaN | `56.47 dB` (`MAE=0.00220`) | **`2.595 s`**, `2.74 GiB` (`mean=39.74`) |
+| `color_bars` | `1958.9 ms` (`4117 MiB`) | **`370.3 ms`** (`3618 MiB`), `0` NaN | `70.86 dB` (`MAE=0.00043`) | **`2.677 s`**, `2.74 GiB` (`mean=128.35`) |
+| `binary_noise` | `1953.7 ms` (`4117 MiB`) | **`386.6 ms`** (`3618 MiB`), `0` NaN | `57.83 dB` (`MAE=0.00195`) | **`2.639 s`**, `2.74 GiB` (`mean=134.64`) |
+
+</details>
+
+<details>
+<summary><strong>All Modifications vs Upstream <code>v0.15.5</code></strong></summary>
+
+- **Volta `W8A16` Kernel**: [`w8a16_volta.cu`](kukkiri/w8a16_volta.cu) + [`w8a16.py`](kukkiri/w8a16.py) (`torch.library.custom_op("kukkiri::w8a16_linear")`), `_prepare_int8_linear()` in [`ltx.py`](kukkiri/ltx.py), `(7, 0)` gate in [`cli.py`](kukkiri/cli.py), TensorRT disabled for `sm < 7.5` in [`remaster.py`](kukkiri/remaster.py), `kukkiri-v100` entry in [`pyproject.toml`](pyproject.toml).
+- **FP16 & Precision**: `torch.float16` default (`_read_to_device`), `FP16_ENCODER_FP32_FROM = 7`, lightweight `linalg.vector_norm` `_fp32_norms` (keeps native `RMSNorm`/`LayerNorm` in FP16), eager VAE (`compile_transformer` retained) in [`ltx.py`](kukkiri/ltx.py).
+- **One-Pass 16 GB OOM Fixes**: Retained `memory_efficient_decode` + `_fp32_pixel_norm_inplace` ([`ltx.py`](kukkiri/ltx.py)), removed `rfdetr` global `cudnn.flags` toggle via `_enable_cudnn_depthwise` ([`detector.py`](kukkiri/detector.py)), scoped `3 GB` budget to non-LTX ([`remaster.py`](kukkiri/remaster.py)), subprocess `plan()` in `_plan_subproc` ([`split.py`](kukkiri/split.py)), `expandable_segments:True` ([`__init__.py`](kukkiri/__init__.py)).
+- **Speedups, TTY & Tests**: Vectorized `_model_input`, 8-thread `mask_pool` ([`streaming.py`](kukkiri/streaming.py)), async batch feed ([`staged.py`](kukkiri/staged.py)), subprocess keyframe check & `-q` filter ([`cli.py`](kukkiri/cli.py)), `-nostdin` + `stdin=DEVNULL` across all `ffmpeg`/`ffprobe` calls, tests in [`tests/test_v100_ops.py`](tests/test_v100_ops.py) & [`tests/test_alloc_conf.py`](tests/test_alloc_conf.py).
+
+</details>
 
 Restore mosaic-censored video. kukkiri finds the pixelated areas in every frame, follows them through the scene and
 rebuilds what is under them, then writes the result back into the original video with its sound. It streams the
@@ -22,7 +110,7 @@ normally censored.
 
 ## Requirements
 
-- An NVIDIA GTX 16-series / RTX 20-series or newer GPU (compute capability 7.5+) and driver 580 or newer, or an
+- An NVIDIA Tesla V100 (Volta compute capability 7.0+) or GTX 16-series / RTX 20-series / newer GPU (7.5+) and driver 580 or newer, or an
   Apple Silicon Mac ([experimental](#mac-apple-silicon-experimental))
 - With pip: Python 3.10+ and `ffmpeg` on the `PATH` (the Windows app includes both)
 
@@ -42,7 +130,7 @@ or versions that do not work together.
 ### Linux
 
 ```
-git clone https://github.com/treehog2/kukkiri && cd kukkiri
+git clone https://github.com/ALLOC20/kukkiri-V100 && cd kukkiri-V100
 ./install.sh            # add --gui for the desktop app
 ```
 

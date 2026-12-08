@@ -114,6 +114,25 @@ def _model_input(frames: list, dev, res: int):
     return torch.cat(out)
 
 
+def _enable_cudnn_depthwise(model) -> int:
+    """Bypass rfdetr's process-global cudnn.flags(enabled=False) during CUDA inference.
+
+    rfdetr disables cuDNN around DepthwiseConvBlock for training backward compatibility,
+    which mutates process-global cuDNN state and causes concurrent LTX F.conv3d calls
+    to fall back to a 10+ GiB vol2col workspace.
+    """
+    inner = getattr(getattr(model, "model", None), "model", None) or model
+    if not hasattr(inner, "modules"):
+        return 0
+    count = 0
+    for m in inner.modules():
+        if type(m).__name__ == "DepthwiseConvBlock" and hasattr(m, "dwconv") and hasattr(m, "_depthwise_conv"):
+            # Assign a plain function (not nn.Module) so __dict__ shadows the class method.
+            m._depthwise_conv = lambda x, _conv=m.dwconv: _conv(x)
+            count += 1
+    return count
+
+
 class CensorDetector:
     def __init__(
         self,
@@ -129,6 +148,8 @@ class CensorDetector:
         res = _checkpoint_resolution(weights)
         kw = {"resolution": res} if res else {}
         self.model = _model_class(size)(pretrain_weights=str(weights), device=device, **kw)
+        if str(device).startswith("cuda") and os.environ.get("KUKKIRI_RFDETR_CUDNN", "1") != "0":
+            _enable_cudnn_depthwise(self.model)
         if grid_masks:
             pp = getattr(getattr(self.model, "model", None), "postprocess", None)
             if pp is not None and hasattr(pp, "upsample_masks_to_image_size"):

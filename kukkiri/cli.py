@@ -743,7 +743,7 @@ def _check(args) -> int:
         emit("Model files ({model})", "ok", "downloaded and verified", {"model": shown})
     ff = shutil.which(args.ffmpeg)
     if ff:
-        out = subprocess.run([ff, "-version"], capture_output=True, text=True).stdout.split()
+        out = subprocess.run([ff, "-version"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.split()
         emit("ffmpeg", "ok", "{version}", version=out[2] if len(out) > 2 else ff)
     else:
         emit("ffmpeg", "fail", "not found")

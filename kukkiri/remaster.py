@@ -211,7 +211,7 @@ def _ltx_resident_blocks() -> int | None:
     gb = limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30)
     if gb >= LTX_FULL_BATCH_GB:
         return None
-    os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "2")
+    os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "1.5" if gb < LTX_STAGED_BIG_GB else "2")
     os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", "1")
     if gb >= LTX_WHOLE_MODEL_GB:
         return None
@@ -299,7 +299,8 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
 
         if torch.cuda.get_device_capability() < (7, 5):
             trt_ok = False
-            os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "3")
+            if not cfg.ltx:
+                os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "3")
             logger.info("TensorRT disabled on compute capability < 7.5 (Volta); using PyTorch FP16")
     detector.trt = trt_ok
     small = _small_card()

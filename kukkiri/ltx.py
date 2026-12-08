@@ -385,6 +385,23 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
 FP16_ENCODER_FP32_FROM = 7
 
 
+def _fp32_pixel_norm_inplace(x: torch.Tensor, eps: float = 1e-8) -> None:
+    """In-place RMS normalization using float32 reduction to avoid FP16 overflow."""
+    if x.dtype == torch.float32:
+        rms = torch.sqrt(torch.mean(x * x, dim=1, keepdim=True) + eps)
+        x.div_(rms)
+        return
+    nrm = torch.linalg.vector_norm(x, dim=1, keepdim=True, dtype=torch.float32)
+    inv_rms = torch.rsqrt(nrm.pow_(2).div_(x.shape[1]).add_(eps)).to(x.dtype)
+    x.mul_(inv_rms)
+
+
+def _install_fp32_memory_efficient_norm() -> None:
+    from ltx_core.model.video_vae import memory_efficient_decode as med
+
+    med._pixel_norm_inplace = _fp32_pixel_norm_inplace
+
+
 def _fp32_norms(module: torch.nn.Module) -> None:
     for m in module.modules():
         if type(m).__name__ == "PixelNorm" and hasattr(m, "dim") and hasattr(m, "eps"):
@@ -397,7 +414,13 @@ def _fp32_norms(module: torch.nn.Module) -> None:
                 inv_rms = torch.rsqrt(nrm.pow_(2).div_(n_ch).add_(_m.eps)).to(x.dtype)
                 return x * inv_rms
             m.forward = _fast_pixel_norm
-        elif "norm" in type(m).__name__.lower() and not any(isinstance(c, torch.nn.Linear) for c in m.modules()):
+        # PyTorch's native RMSNorm/LayerNorm kernels already accumulate in FP32;
+        # avoid wrapping them in x.float()/.to() copies that stall the CUDA queue.
+        elif (
+            "norm" in type(m).__name__.lower()
+            and not isinstance(m, (torch.nn.RMSNorm, torch.nn.LayerNorm))
+            and not any(isinstance(c, torch.nn.Linear) for c in m.modules())
+        ):
             m.float()
             m.forward = (lambda f: lambda x, *a, **k: f(x.float(), *a, **k).to(x.dtype))(m.forward)
 
@@ -514,8 +537,15 @@ class LtxRestorer:
         ).eval()
         dec = VideoDecoder(str(vae), self.vae_dtype, self.device)._prepared_builder().build(
             device=self.device, dtype=self.vae_dtype
-        )
-        self.decoder = disable_memory_efficient_decode(dec.eval())
+        ).eval()
+        compile_vae = compile and (not use_fp16 or os.environ.get("KUKKIRI_LTX_COMPILE_VAE") == "1")
+        keep_mem_eff = older and not compile_vae and os.environ.get("KUKKIRI_LTX_MEM_EFFICIENT_DECODE", "1") != "0"
+        if keep_mem_eff:
+            _install_fp32_memory_efficient_norm()
+            self.decoder = dec
+            logger.info("kiyo-ltx: memory-efficient FP16 VAE decode enabled")
+        else:
+            self.decoder = disable_memory_efficient_decode(dec)
         if not older and os.environ.get("KUKKIRI_LTX_KITCHEN", "1") != "0":
             from kukkiri import vae_conv
 
@@ -534,7 +564,7 @@ class LtxRestorer:
             from ltx_core.model.transformer.compiling import CompilationConfig, compile_transformer
 
             compile_transformer(self.model.velocity_model, CompilationConfig())
-            if not use_fp16 or os.environ.get("KUKKIRI_LTX_COMPILE_VAE") == "1":
+            if compile_vae:
                 if os.environ.get("KUKKIRI_LTX_MATERIALIZE", "1") != "0":
                     _materialize_res_blocks(self.encoder, self.decoder)
                 self.encoder = torch.compile(self.encoder)

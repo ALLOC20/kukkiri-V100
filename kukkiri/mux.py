@@ -244,10 +244,10 @@ class LiveMuxer:
         rest = ["-i", str(self.video_only), *self.cut, "-i", str(self.src), "-map", "0:v:0", "-map", "1:a?", "-c", "copy",
                 *self.final, "-movflags", "+faststart", str(self.dst)]
         rotate = ["-display_rotation", f"{self.rotation:g}"] if self.rotation else []
-        r = subprocess.run(cmd + rotate + rest, capture_output=True)
+        r = subprocess.run(cmd + rotate + rest, stdin=subprocess.DEVNULL, capture_output=True)
         if r.returncode != 0 and b"display_rotation" in r.stderr:
             logger.warning(f"could not keep the video's {self.rotation:g} degree rotation: {r.stderr[-300:]!r}")
-            r = subprocess.run(cmd + rest, capture_output=True)
+            r = subprocess.run(cmd + rest, stdin=subprocess.DEVNULL, capture_output=True)
         if r.returncode != 0:
             kept = self.dst.with_name(self.dst.stem + ".unfinished.mp4")
             try:

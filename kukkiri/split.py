@@ -57,6 +57,44 @@ def plan(src: Path, n_parts: int, fps: float, n_frames: int, cut_tv: float, stri
     return list(zip(bounds, bounds[1:]))
 
 
+def _plan_worker(q, src: Path, n_parts: int, fps: float, n_frames: int, cut_tv: float, stride: int,
+                 scale_to: tuple[int, int] | None) -> None:
+    try:
+        q.put(("ok", plan(src, n_parts, fps, n_frames, cut_tv, stride, scale_to)))
+    except BaseException as e:
+        try:
+            q.put(("err", e))
+        except Exception:
+            q.put(("err", RuntimeError(f"{type(e).__name__}: {e}")))
+
+
+def _plan_subproc(src: Path, n_parts: int, fps: float, n_frames: int, cut_tv: float, stride: int = 1,
+                  scale_to: tuple[int, int] | None = None) -> list[tuple[int, int]]:
+    """Run cut-point planning in a short-lived process so the split coordinator holds no CUDA context."""
+    if n_parts <= 1:
+        return plan(src, n_parts, fps, n_frames, cut_tv, stride, scale_to)
+    import multiprocessing as mp
+    import queue
+
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    p = ctx.Process(target=_plan_worker, args=(q, src, n_parts, fps, n_frames, cut_tv, stride, scale_to))
+    p.start()
+    try:
+        while True:
+            try:
+                kind, val = q.get(timeout=0.5)
+                break
+            except queue.Empty:
+                if not p.is_alive():
+                    raise RuntimeError(f"split cut planner exited unexpectedly (code {p.exitcode})") from None
+    finally:
+        p.join()
+    if kind == "err":
+        raise val
+    return val
+
+
 
 JOB_SUFFIX = ".kukkiri-job"
 TRUNCATED_EXIT = 86
@@ -382,7 +420,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     scale_to = None if cfg.vr else _output_size(height, width, cfg.max_pixels)
     if meta is None:
         n_parts = max(len(gpus), round(n_src / fps / 60 / part_minutes))
-        bounds = plan(readable, n_parts, fps, n_src, cfg.cut_tv, stride, scale_to)
+        bounds = _plan_subproc(readable, n_parts, fps, n_src, cfg.cut_tv, stride, scale_to)
         meta = {"identity": ident, "readable": str(readable), "parts": [list(b) for b in bounds],
                 "repaired": repaired is not None}
     elif meta["readable"] != str(readable):

@@ -41,11 +41,11 @@ def _run_reencode(cmd: list[str], vcodec_at: int) -> subprocess.CompletedProcess
     gpu, cpu = (NVENC_HEVC, X265_HEVC) if big else (NVENC_H264, X264_H264)
     run = None
     if torch.cuda.is_available():
-        run = subprocess.run(cmd[:vcodec_at] + gpu + cmd[vcodec_at:], capture_output=True, text=True)
+        run = subprocess.run(cmd[:vcodec_at] + gpu + cmd[vcodec_at:], stdin=subprocess.DEVNULL, capture_output=True, text=True)
         if run.returncode != 0:
             logger.warning(f"NVENC re-encode failed ({run.returncode}), retrying on the CPU: {run.stderr[-300:]}")
     if run is None or run.returncode != 0:
-        run = subprocess.run(cmd[:vcodec_at] + cpu + cmd[vcodec_at:], capture_output=True, text=True)
+        run = subprocess.run(cmd[:vcodec_at] + cpu + cmd[vcodec_at:], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     return run
 
 
@@ -54,10 +54,10 @@ def repair_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> Path:
     streams = subprocess.run(
         [tool("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name", "-of", "csv=p=0",
          str(video)],
-        capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
     )
     audio_ok = streams.returncode == 0 and all(a in MUXABLE_AUDIO for a in streams.stdout.split())
-    cmd = [ffmpeg, "-v", "error", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
+    cmd = [ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
     at = len(cmd)
     cmd += ["-pix_fmt", "yuv420p", "-vsync", "cfr"]
     cmd += ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k"]
@@ -75,7 +75,7 @@ def _field_coded(video: Path) -> bool:
         run = subprocess.run(
             [tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+2", "-count_packets",
              "-count_frames", "-show_entries", "stream=nb_read_packets,nb_read_frames", "-of", "json", str(video)],
-            capture_output=True, text=True, timeout=30,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
         )
         st = json.loads(run.stdout)["streams"][0]
         return int(st["nb_read_packets"]) > 1.5 * int(st["nb_read_frames"])
@@ -88,7 +88,7 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> P
     streams = subprocess.run(
         [tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name:stream=codec_type,codec_name,pix_fmt", "-of",
          "json", str(video)],
-        capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
     )
     if streams.returncode != 0:
         raise FFmpegError(f"ffprobe could not read {Path(video).name} ({streams.returncode}): {streams.stderr[-500:]}")
@@ -107,11 +107,11 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> P
     out = Path(out_dir) / "source_readable.mp4"
     vcodec = ["-c:v", "copy"] if video_ok else ["-pix_fmt", "yuv420p", "-vsync", "cfr"]
     acodec = ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k"]
-    cmd = [ffmpeg, "-v", "error", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
+    cmd = [ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(video), "-map", "0:v:0", "-map", "0:a?"]
     at = len(cmd)
     cmd += [*vcodec, *acodec, "-movflags", "+faststart", str(out)]
     t = time.time()
-    run = subprocess.run(cmd, capture_output=True, text=True) if video_ok else _run_reencode(cmd, at)
+    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True) if video_ok else _run_reencode(cmd, at)
     if run.returncode != 0:
         raise FFmpegError(f"could not make {Path(video).name} readable ({run.returncode}): {run.stderr[-500:]}")
     logger.info(
@@ -460,6 +460,7 @@ class GpuVideoWriter:
                 "-y",
                 "-loglevel",
                 "error",
+                "-nostdin",
                 "-r",
                 rate,
                 "-i",
@@ -469,6 +470,7 @@ class GpuVideoWriter:
                 *stamp,
                 str(self.out),
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
         )

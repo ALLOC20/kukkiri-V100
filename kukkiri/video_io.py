@@ -28,7 +28,7 @@ MP4_AUDIO = {"aac", "mp3", "ac3", "eac3"}
 ENCODE_MAX_SIDE = 4096
 
 def _run(cmd: list[str]) -> None:
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if proc.returncode != 0:
         raise FFmpegError(f"{' '.join(cmd)}\n{proc.stderr[-2000:]}")
 
@@ -47,6 +47,7 @@ def probe(video: Path) -> dict:
             "json",
             str(video),
         ],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         encoding="utf-8",
         errors="replace",
@@ -87,7 +88,7 @@ def frame_repeats(video: Path, fps: float, n_frames: int, duration: float) -> li
     proc = subprocess.run(
         [tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
          str(video)],
-        capture_output=True, text=True, check=True,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
     )
     pts = np.sort([float(t) for t in proc.stdout.split() if t not in ("", "N/A")])
     if len(pts) != n_frames:
@@ -101,13 +102,14 @@ def frame_repeats(video: Path, fps: float, n_frames: int, duration: float) -> li
 
 def extract_frames(video: Path, frames_dir: Path) -> list[Path]:
     frames_dir.mkdir(parents=True, exist_ok=True)
-    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vsync", "0", str(frames_dir / f"%06d{FRAME_EXT}")])
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(video), "-vsync", "0", str(frames_dir / f"%06d{FRAME_EXT}")])
     return sorted(frames_dir.glob(f"*{FRAME_EXT}"))
 
 
 def extract_audio(video: Path, audio_out: Path, ffmpeg: str = "ffmpeg") -> Path | None:
     proc = subprocess.run(
-        [ffmpeg, "-y", "-loglevel", "error", "-i", str(video), "-vn", "-acodec", "copy", str(audio_out)],
+        [ffmpeg, "-y", "-loglevel", "error", "-nostdin", "-i", str(video), "-vn", "-acodec", "copy", str(audio_out)],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
     )
@@ -115,7 +117,7 @@ def extract_audio(video: Path, audio_out: Path, ffmpeg: str = "ffmpeg") -> Path 
 
 
 def encode_video(frames_dir: Path, fps: float, out: Path, audio: Path | None = None, crf: int = DEFAULT_CRF) -> Path:
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", f"{fps:.6f}", "-i", str(frames_dir / f"%06d{FRAME_EXT}")]
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-framerate", f"{fps:.6f}", "-i", str(frames_dir / f"%06d{FRAME_EXT}")]
     if audio is not None:
         cmd += ["-i", str(audio), "-c:a", "copy", "-shortest"]
     cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), str(out)]
@@ -140,7 +142,8 @@ def start_decode(video: Path, ffmpeg: str = "ffmpeg") -> dict:
 
     info = probe(video)
     proc = subprocess.Popen(
-        [ffmpeg, "-loglevel", "error", "-i", str(video), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+        [ffmpeg, "-loglevel", "error", "-nostdin", "-i", str(video), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         bufsize=0,
@@ -197,7 +200,7 @@ def upright(video: Path) -> tuple[int, int, Fraction]:
     j = json.loads(subprocess.run(
         [tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries",
          "stream=width,height,r_frame_rate,avg_frame_rate:stream_tags=rotate:stream_side_data_list", "-of", "json", str(video)],
-        capture_output=True, text=True).stdout, strict=False)["streams"][0]
+        stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout, strict=False)["streams"][0]
     turn = [d["rotation"] for d in j.get("side_data_list", []) if "rotation" in d] + [j.get("tags", {}).get("rotate", 0)]
     w, h = int(j["width"]), int(j["height"])
     if round(float(turn[0])) % 180 == 90:
@@ -214,6 +217,7 @@ def iter_frames(video: Path, ffmpeg: str = "ffmpeg", chunk: int = 16):
     proc = subprocess.Popen(
         [ffmpeg, "-loglevel", "error", "-nostdin", "-i", str(video), "-map", "0:v:0", "-vf", TO_BGR, "-vsync", "cfr", "-r",
          str(rate), "-f", "rawvideo", "-"],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=errors,
         bufsize=0,
@@ -345,7 +349,7 @@ def encode_frames(
     ]
     if audio is not None:
         codec = subprocess.run([tool("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of",
-                                "csv=p=0", str(audio)], capture_output=True, text=True).stdout.strip()
+                                "csv=p=0", str(audio)], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.strip()
         cmd += ["-i", str(audio), "-map", "0:v:0", "-map", "1:a:0"]
         cmd += ["-c:a", "copy"] if codec in MP4_AUDIO else ["-c:a", "aac", "-b:a", "192k"]
     if duration:
