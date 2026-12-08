@@ -33,6 +33,7 @@ ltx = [
 ]  # plus torchaudio with --no-deps (2.11 declares torch==2.11, imports fine on 2.14)
 
 [project.scripts]
+kukkiri-v100 = "kukkiri.cli:main"
 kukkiri = "kukkiri.cli:main"
 
 [project.gui-scripts]
@@ -42,4 +43,4 @@ kukkiri-gui = "kukkiri.gui:main"
 packages = ["kukkiri"]
 
 [tool.setuptools.package-data]
-kukkiri = ["icon.png", "watermark.png"]
+kukkiri = ["icon.png", "watermark.png", "w8a16_volta.cu"]

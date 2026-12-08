@@ -293,7 +293,15 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     detector = CensorDetector(detector_checkpoint(det_dir), size=RFDETRSize(cfg.detector_size), threshold=threshold,
                               device=device.pick().value)
     detector.fast = True
-    detector.trt = device.pick() is Device.CUDA
+    trt_ok = device.pick() is Device.CUDA
+    if trt_ok:
+        import torch
+
+        if torch.cuda.get_device_capability() < (7, 5):
+            trt_ok = False
+            os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "3")
+            logger.info("TensorRT disabled on compute capability < 7.5 (Volta); using PyTorch FP16")
+    detector.trt = trt_ok
     small = _small_card()
     if small:
         os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "1")
@@ -303,8 +311,8 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
         batch = min(batch, max(1, int(os.environ["KUKKIRI_PRIMARY_BATCH"])))
     if full:
         logger.info("kiyo in full precision on this GPU (half precision gives black areas on it; slower)")
-    restorer = VideoRestorer(restorer_weights(weights_dir), device=device.pick().value, fp16=not full, trt_steps=not full,
-                             cuda_graph=not full, engine_dir=weights_dir)
+    restorer = VideoRestorer(restorer_weights(weights_dir), device=device.pick().value, fp16=not full, trt_steps=not full and trt_ok,
+                             cuda_graph=not full and trt_ok, engine_dir=weights_dir)
     restorer.graph_batch = batch
     if cfg.ltx:
         from kukkiri.ltx import LtxRestorer

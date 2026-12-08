@@ -40,7 +40,7 @@ def plan(produce, frames, n_frames: int, progress=None) -> list:
 
 
 CLIP_BYTES = 15 << 20
-SAVERS = min(4, max(2, (os.cpu_count() or 2) // 2))
+SAVERS = min(8, max(2, (os.cpu_count() or 4) // 2))
 
 
 def _save_clip(path: Path, frames: np.ndarray) -> int:
@@ -120,11 +120,50 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
     released = [0]
     try:
         if jobs:
-            for batch in frames.iter_batches():
-                head += len(batch)
-                run_ready(False)
-                if k == len(jobs):
-                    break
+            import queue
+            import threading
+
+            bq: queue.Queue = queue.Queue(maxsize=4)
+            stop = threading.Event()
+            feed_err: list[BaseException] = []
+
+            def _feed() -> None:
+                try:
+                    for batch in frames.iter_batches():
+                        if stop.is_set():
+                            break
+                        while not stop.is_set():
+                            try:
+                                bq.put(batch, timeout=0.5)
+                                break
+                            except queue.Full:
+                                continue
+                except BaseException as e:
+                    feed_err.append(e)
+                finally:
+                    while not stop.is_set():
+                        try:
+                            bq.put(None, timeout=0.5)
+                            break
+                        except queue.Full:
+                            continue
+
+            th = threading.Thread(target=_feed, daemon=True)
+            th.start()
+            try:
+                while True:
+                    batch = bq.get()
+                    if batch is None:
+                        break
+                    head += len(batch)
+                    run_ready(False)
+                    if k == len(jobs):
+                        break
+                if feed_err:
+                    raise feed_err[0]
+            finally:
+                stop.set()
+                th.join(timeout=5)
             run_ready(True)
         for f in saving:
             saved(f)

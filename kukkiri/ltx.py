@@ -30,21 +30,60 @@ class Int8Linear(torch.nn.Module):
         self.register_buffer("lora_a", None)
         self.register_buffer("lora_b", None)
         self.lora_scale = 0.0
+        self._sm = None
+        self._use_w8a16: bool | None = None
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         rows = x.reshape(-1, x.shape[-1])
-        if rows.shape[0] <= 16:
+        if not x.is_cuda or rows.shape[0] <= 16:
             y = rows.float() @ (self.weight.float() * self.weight_scale[:, None]).t()
+        elif self._use_w8a16 is True and rows.dtype == torch.float16:
+            from kukkiri.w8a16 import w8a16_linear
+
+            if self.lora_a is None:
+                return w8a16_linear(rows, self.weight, self.weight_scale, self.bias).reshape(*x.shape[:-1], self.out_features)
+            y = w8a16_linear(rows, self.weight, self.weight_scale, None)
         else:
-            s = rows.abs().amax(-1, keepdim=True).float().clamp_min(1e-8) / 127.0
-            q = (rows.float() / s).round().clamp(-127, 127).to(torch.int8)
-            y = torch._int_mm(q, self.weight.t()).float() * s * self.weight_scale
+            if self._sm is None:
+                self._sm = torch.cuda.get_device_capability(x.device)
+            if self._sm < (7, 5):
+                if os.environ.get("KUKKIRI_LTX_INT8_FP32") == "1":
+                    y = rows.float() @ (self.weight.float() * self.weight_scale[:, None]).t()
+                else:
+                    from kukkiri.w8a16 import get_ext, w8a16_linear
+
+                    if rows.dtype == torch.float16 and get_ext() is not None:
+                        if self.lora_a is None:
+                            return w8a16_linear(rows, self.weight, self.weight_scale, self.bias).reshape(*x.shape[:-1], self.out_features)
+                        y = w8a16_linear(rows, self.weight, self.weight_scale, None)
+                    else:
+                        y = rows.half() @ (self.weight.half() * self.weight_scale.half()[:, None]).t()
+            else:
+                s = rows.abs().amax(-1, keepdim=True).float().clamp_min(1e-8) / 127.0
+                q = (rows.float() / s).round().clamp(-127, 127).to(torch.int8)
+                y = torch._int_mm(q, self.weight.t()).float() * s * self.weight_scale
         if self.lora_a is not None:
-            y = y + (rows.to(self.lora_a.dtype) @ self.lora_a.t() @ self.lora_b.t()).float() * self.lora_scale
+            y = y.float() + (rows.to(self.lora_a.dtype) @ self.lora_a.t() @ self.lora_b.t()).float() * self.lora_scale
         y = y.to(x.dtype)
         if self.bias is not None:
             y = y + self.bias
         return y.reshape(*x.shape[:-1], self.out_features)
+
+
+def _prepare_int8_linear(model: torch.nn.Module, device: torch.device) -> None:
+    """Resolve Volta w8a16 kernel availability once before torch.compile traces Int8Linear."""
+    if device.type != "cuda":
+        return
+    sm = torch.cuda.get_device_capability(device)
+    use_ext = False
+    if sm < (7, 5) and os.environ.get("KUKKIRI_LTX_INT8_FP32") != "1":
+        from kukkiri.w8a16 import get_ext
+
+        use_ext = get_ext() is not None
+    for m in model.modules():
+        if isinstance(m, Int8Linear):
+            m._sm = sm
+            m._use_w8a16 = use_ext
 
 
 _DTYPES = {"I8": torch.int8, "U8": torch.uint8, "BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32,
@@ -130,7 +169,7 @@ class _HostPark:
 
 
 def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False,
-                    mapped: bool = False) -> dict[str, torch.Tensor]:
+                    mapped: bool = False, fp16: bool = False) -> dict[str, torch.Tensor]:
     out, park = {}, _HostPark()
     with open(path, "rb") as f:
         header, _, base = _header(f)
@@ -152,6 +191,8 @@ def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False
             buf = bytearray(f.read(b - a))
             t = torch.frombuffer(buf, dtype=_DTYPES[info["dtype"]]) if b > a else torch.empty(0, dtype=_DTYPES[info["dtype"]])
             t = t.reshape(info["shape"])
+            if fp16 and (t.dtype == torch.bfloat16 or (t.dtype == torch.float32 and not name.endswith(".weight_scale"))):
+                t = t.to(torch.float16)
             if not on_host(name):
                 out[name] = t.to(device)
             else:
@@ -307,7 +348,7 @@ def _merge_pair(state: dict, name: str, delta: torch.Tensor, device: torch.devic
 
 
 def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
-                      adapter: tuple[Path, float] | None = None, mapped: bool = False) -> torch.nn.Module:
+                      adapter: tuple[Path, float] | None = None, mapped: bool = False, fp16: bool = False) -> torch.nn.Module:
     from ltx_core.model.transformer import LTXVideoOnlyModelConfigurator
     from ltx_core.model.transformer.model import X0Model
 
@@ -319,7 +360,7 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
         parts = name.removeprefix(PREFIX).split(".")
         return keep is not None and parts[0] == "transformer_blocks" and int(parts[1]) >= keep
 
-    state = {k.removeprefix(PREFIX): v for k, v in _read_to_device(path, device, on_host, mapped).items()}
+    state = {k.removeprefix(PREFIX): v for k, v in _read_to_device(path, device, on_host, mapped, fp16=fp16).items()}
     unmerged: dict = {}
     if adapter is not None:
         _merge_adapter(state, adapter[0], adapter[1], device, unmerged if mapped else None)
@@ -341,12 +382,22 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
     return X0Model(model).eval()
 
 
-FP16_ENCODER_FP32_FROM = 5
+FP16_ENCODER_FP32_FROM = 7
 
 
 def _fp32_norms(module: torch.nn.Module) -> None:
     for m in module.modules():
-        if "norm" in type(m).__name__.lower():
+        if type(m).__name__ == "PixelNorm" and hasattr(m, "dim") and hasattr(m, "eps"):
+            def _fast_pixel_norm(x: torch.Tensor, _m=m) -> torch.Tensor:
+                if x.dtype == torch.float32:
+                    mean_sq = torch.mean(x * x, dim=_m.dim, keepdim=True)
+                    return x * torch.rsqrt(mean_sq + _m.eps)
+                n_ch = x.shape[_m.dim]
+                nrm = torch.linalg.vector_norm(x, dim=_m.dim, keepdim=True, dtype=torch.float32)
+                inv_rms = torch.rsqrt(nrm.pow_(2).div_(n_ch).add_(_m.eps)).to(x.dtype)
+                return x * inv_rms
+            m.forward = _fast_pixel_norm
+        elif "norm" in type(m).__name__.lower() and not any(isinstance(c, torch.nn.Linear) for c in m.modules()):
             m.float()
             m.forward = (lambda f: lambda x, *a, **k: f(x.float(), *a, **k).to(x.dtype))(m.forward)
 
@@ -446,13 +497,15 @@ class LtxRestorer:
         health.pinned.update(bytes=0, refused="")
         self.weights_dir, self.compiled, self.resident_blocks = weights_dir, compile, resident_blocks
         self.strength, self.adapter, self.map_blocks = strength, adapter, map_blocks
-        self.device, self.dtype = torch.device(device), torch.bfloat16
+        self.device = torch.device(device)
         older = torch.cuda.get_device_capability(self.device)[0] < 8
+        use_fp16 = torch.cuda.get_device_capability(self.device) < (7, 5) and os.environ.get("KUKKIRI_LTX_BF16") != "1"
+        self.dtype = torch.float16 if use_fp16 else torch.bfloat16
         self.vae_dtype = torch.float16 if older else self.dtype
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
             self.model = _load_transformer(tr, self.device, resident_blocks,
-                                           (adapter, strength - 1.0) if strength != 1.0 else None, map_blocks)
+                                           (adapter, strength - 1.0) if strength != 1.0 else None, map_blocks, fp16=use_fp16)
         except MemoryError as e:
             raise MemoryError("kiyo-ltx ran out of system memory: on this GPU it keeps part of the model in RAM (up to about "
                               "12 GB). Close other programs, or use kiyo-v4") from e
@@ -468,19 +521,24 @@ class LtxRestorer:
 
             if vae_conv.replace(self.encoder, self.decoder):
                 logger.info("kiyo-ltx: the VAE's 3x3x3 convolutions on comfy-kitchen's fp16 kernel")
-        if older:
+        if use_fp16:
+            _fp32_norms(self.model)
+        elif older:
             _fp16_attention(self.model)
+        if older:
             _fp16_vae(self.encoder, self.decoder)
+        _prepare_int8_linear(self.model, self.device)
         if not older and os.environ.get("KUKKIRI_LTX_KITCHEN", "1") != "0" and _kitchen_attention(self.model):
             logger.info("kiyo-ltx: self-attention on comfy-kitchen's int8 kernel")
         if compile:
             from ltx_core.model.transformer.compiling import CompilationConfig, compile_transformer
 
             compile_transformer(self.model.velocity_model, CompilationConfig())
-            if os.environ.get("KUKKIRI_LTX_MATERIALIZE", "1") != "0":
-                _materialize_res_blocks(self.encoder, self.decoder)
-            self.encoder = torch.compile(self.encoder)
-            self.decoder.forward = torch.compile(self.decoder.forward)
+            if not use_fp16 or os.environ.get("KUKKIRI_LTX_COMPILE_VAE") == "1":
+                if os.environ.get("KUKKIRI_LTX_MATERIALIZE", "1") != "0":
+                    _materialize_res_blocks(self.encoder, self.decoder)
+                self.encoder = torch.compile(self.encoder)
+                self.decoder.forward = torch.compile(self.decoder.forward)
         if resident_blocks is not None and resident_blocks < len(self.model.velocity_model.transformer_blocks):
             _stream_blocks(self.model.velocity_model.transformer_blocks, resident_blocks, self.device)
 

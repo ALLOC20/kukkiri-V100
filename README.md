@@ -1,6 +1,11 @@
 <img src="docs/media/logo.png" width="96" alt="kukkiri logo">
 
-# kukkiri
+# kukkiri (V100 Fork)
+
+> **V100 (`sm70`) Fork — based on upstream `treehog2/kukkiri` `v0.15.5`**:
+> - **Volta W8A16 CUDA Kernel** (`kukkiri/w8a16.py`, `kukkiri/w8a16_volta.cu`): INT8 weights dequantized on-the-fly for FP16 TensorCore GEMM, wrapped with `torch.library.custom_op` for `torch.compile`.
+> - **V100 FP16 & Precision Fixes** (`kukkiri/ltx.py`): `torch.float16` default on `sm < 7.5`, `FP16_ENCODER_FP32_FROM = 7` (FP32 from layer 7 onward to prevent NaNs), lightweight `vector_norm` `_fp32_norms` (~2 GB peak VRAM savings), and eager VAE on `sm < 7.5` (avoids PyTorch 2.14 3D conv stride issue while keeping Transformer compiled).
+> - **Volta Compatibility & Pipeline Speedups**: TensorRT disabled on `sm < 7.5` (`kukkiri/remaster.py`), `expandable_segments:True` allocator (`kukkiri/__init__.py`), vectorized detector `_model_input`, 8-thread `blend_mask` prefetch (`kukkiri/streaming.py`), async batch feed (`kukkiri/staged.py`), and subprocess keyframe check (`kukkiri/cli.py`).
 
 Restore mosaic-censored video. kukkiri finds the pixelated areas in every frame, follows them through the scene and
 rebuilds what is under them, then writes the result back into the original video with its sound. It streams the

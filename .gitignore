@@ -3,3 +3,10 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+.venv/
+.pytest_cache/
+*.log
+*.mp4
+kukkiri_changes_vs_upstream.md
+kukkiri_merge_analysis.md
+test_report.md

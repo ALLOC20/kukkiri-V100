@@ -140,7 +140,7 @@ def _match_mean_blocks() -> float:
         return MATCH_MEAN_BLOCKS
 
 
-def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarray, frame_hw) -> bool:
+def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarray, frame_hw, mask_futs: dict | None = None) -> bool:
     import torch
 
     touched = False
@@ -154,7 +154,8 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
         s, tot, rect = acc.pop(key)
         x0, y0, x1, y1 = rect
         fix = fi in tr.ltx_frames
-        m = torch.from_numpy(blend_mask(tr.masks.get(fi), rect, frame_hw)).to(s.device).permute(2, 0, 1)
+        m_np = mask_futs.pop(key).result() if mask_futs is not None and key in mask_futs else blend_mask(tr.masks.get(fi), rect, frame_hw)
+        m = torch.from_numpy(m_np).to(s.device, non_blocking=True).permute(2, 0, 1)
         valid = None
         if isinstance(tot, torch.Tensor):
             crop = s / tot.clamp_min(1e-6)
@@ -289,9 +290,25 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     release = getattr(frames, "release", None)
 
     import torch
+    from concurrent.futures import ThreadPoolExecutor
+
+    mask_pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
+    mask_futs: dict = {}
+
+    def prefetch_masks() -> None:
+        for k in range(nxt, min(source.frontier, nxt + 24)):
+            if pending[k] != 0:
+                break
+            with source.lock:
+                trs_k = by_frame.get(k, ())
+            for tr in trs_k:
+                key = (tr.track_id, k)
+                if key in acc and key not in mask_futs:
+                    mask_futs[key] = mask_pool.submit(blend_mask, tr.masks.get(k), acc[key][2], frame_hw)
 
     def flush() -> None:
         nonlocal nxt
+        prefetch_masks()
         while nxt < source.frontier and pending[nxt] == 0:
             f = frames[nxt]
             if isinstance(f, torch.Tensor):
@@ -299,7 +316,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             t0 = _time.time()
             with source.lock:
                 trs = by_frame.pop(nxt, ())
-            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw):
+            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw, mask_futs):
                 touched.add(nxt)
             t1 = _time.time()
             sink(nxt, f)
@@ -534,22 +551,26 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             run_full()
     except BaseException as e:
         err.append(e)
+        mask_pool.shutdown(wait=False, cancel_futures=True)
         raise
-    while True:
-        try:
-            q1.put(None, timeout=5)
-            break
-        except queue.Full:
-            if err:
+    try:
+        while True:
+            try:
+                q1.put(None, timeout=5)
                 break
-    for th in threads:
-        while th.is_alive() and not err:
-            th.join(timeout=1)
-        th.join(timeout=30 if err else None)
-    stop_watch.set()
-    if err:
-        raise err[0]
-    flush()
+            except queue.Full:
+                if err:
+                    break
+        for th in threads:
+            while th.is_alive() and not err:
+                th.join(timeout=1)
+            th.join(timeout=30 if err else None)
+        stop_watch.set()
+        if err:
+            raise err[0]
+        flush()
+    finally:
+        mask_pool.shutdown(wait=False, cancel_futures=True)
     if os.environ.get("KUKKIRI_TIMING"):
         print("tail timing", {k: (round(v, 2) if isinstance(v, float) else v) for k, v in tstats.items()}, flush=True)
     return touched

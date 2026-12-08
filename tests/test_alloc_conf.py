@@ -11,7 +11,7 @@ def test_gc_threshold_is_the_default(monkeypatch):
     import os
 
     env = {k: v for k, v in os.environ.items() if k not in ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")}
-    assert _conf(env) == "garbage_collection_threshold:0.7"
+    assert _conf(env) == "expandable_segments:True,garbage_collection_threshold:0.7"
 
 
 def test_a_user_setting_wins():

@@ -219,9 +219,9 @@ def _gpu_problem() -> str | None:
             return f"found {name} with driver {version:.2f}, which kukkiri cannot use. {need}{update}"
         return "no usable NVIDIA GPU found. kukkiri needs an NVIDIA GPU and driver 580 or newer."
     major, minor = torch.cuda.get_device_capability()
-    if (major, minor) < (7, 5):
+    if (major, minor) < (7, 0):
         return (f"{torch.cuda.get_device_name()} (compute capability {major}.{minor}) is not supported. "
-                "kukkiri needs an NVIDIA GTX 16-series / RTX 20-series or newer GPU.")
+                "kukkiri needs an NVIDIA Volta (V100) or newer GPU.")
     return None
 
 
@@ -395,9 +395,41 @@ def _add_mosaic_one(src: Path, dst: Path, args) -> int:
     return 0
 
 
+def _apply_quiet_filters() -> None:
+    if os.environ.get("KUKKIRI_LOG_LEVEL") != "progress":
+        return
+    import warnings
+
+    warnings.filterwarnings("ignore", category=FutureWarning, module=r"torch\.jit\._script")
+    logging.getLogger("rf-detr").setLevel(logging.ERROR)
+
+
+def _scan_keyframes_worker(q, src: Path, ckpt: Path, ffmpeg: str, size: str) -> None:
+    try:
+        _apply_quiet_filters()
+        from kukkiri.gate import scan_keyframes
+
+        q.put(("ok", scan_keyframes(src, ckpt, ffmpeg=ffmpeg, size=size)))
+    except BaseException as e:
+        q.put(("err", e))
+
+
+def _scan_keyframes_subproc(src: Path, ckpt: Path, ffmpeg: str, size: str):
+    import multiprocessing as mp
+
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    p = ctx.Process(target=_scan_keyframes_worker, args=(q, src, ckpt, ffmpeg, size))
+    p.start()
+    kind, val = q.get()
+    p.join()
+    if kind == "err":
+        raise val
+    return val
+
+
 def _restore_one(src: Path, dst: Path, args) -> int:
     from kukkiri.errors import AlreadyRemasteredError, NotRemasterableError
-    from kukkiri.gate import scan_keyframes
     from kukkiri.remaster import remaster
     from kukkiri.video_io import cut_section
     from kukkiri.weights import detector_checkpoint
@@ -413,7 +445,7 @@ def _restore_one(src: Path, dst: Path, args) -> int:
     if not args.skip_check and not args.full_frame:
         from kukkiri.weights import detector_size, version_of
 
-        scan = scan_keyframes(src, detector_checkpoint(weights), ffmpeg=args.ffmpeg, size=detector_size(version_of(args.model)))
+        scan = _scan_keyframes_subproc(src, detector_checkpoint(weights), args.ffmpeg, detector_size(version_of(args.model)))
         print(f"check: mosaic on {scan.mosaic_frac:.1%} of keyframes, uncensored on {scan.genital_frac:.1%}"
               f" ({scan.keyframes} keyframes, {scan.seconds:.0f} s)", file=sys.stderr)
         if not scan.restorable:
@@ -649,7 +681,7 @@ def _check(args) -> int:
         if not torch.cuda.is_available():
             emit("Graphics card", "fail", "no NVIDIA GPU found")
         else:
-            emit("Graphics card", "fail", "{name}: needs a GTX 16-series / RTX 20-series or newer",
+            emit("Graphics card", "fail", "{name}: needs a Volta (V100) or newer GPU",
                  name=torch.cuda.get_device_name())
     else:
         emit("Graphics card", "ok", "{name}", name=torch.cuda.get_device_name())
@@ -809,6 +841,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--restart", action="store_true", help="with --gpus: start over instead of resuming an "
                    "unfinished split restore")
     r.add_argument("-v", "--verbose", action="store_true")
+    r.add_argument("-q", "--quiet", action="store_true", help="suppress non-error warnings from detector and torch.jit")
     m = sub.add_parser("add-mosaic", help="add mosaics: a block mosaic over the areas that are normally censored")
     m.add_argument("input", nargs="+", help="video files and/or folders (searched recursively)")
     m.add_argument("-o", "--output", help="output mp4 for one input file, else an output folder "
@@ -824,6 +857,7 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
     m.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
     m.add_argument("-v", "--verbose", action="store_true")
+    m.add_argument("-q", "--quiet", action="store_true", help="suppress non-error warnings from detector and torch.jit")
     m.set_defaults(model=None, start=None, duration=None, vr=None)
     w = sub.add_parser("_parts")
     w.add_argument("job")
@@ -861,6 +895,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd in ("restore", "add-mosaic"):
         from kukkiri import health
 
+        if getattr(args, "quiet", False):
+            os.environ["KUKKIRI_LOG_LEVEL"] = "progress"
+        _apply_quiet_filters()
         health.start_log_file(" ".join(sys.argv[1:])[:300])
     try:
         faulthandler.enable()
@@ -871,6 +908,7 @@ def main(argv: list[str] | None = None) -> None:
         from kukkiri.split import run_parts
 
         limits.apply()
+        _apply_quiet_filters()
 
         logging.basicConfig(level=logging.WARNING, format="%(name)s: %(message)s")
         try:

@@ -96,9 +96,19 @@ def _model_input(frames: list, dev, res: int):
     import torch
     import torch.nn.functional as F
 
+    if not frames:
+        return torch.empty((0, 3, res, res), device=dev)
+    if all(isinstance(f, torch.Tensor) and f.shape == frames[0].shape and f.device == frames[0].device for f in frames):
+        x = torch.stack(frames).flip(-1).permute(0, 3, 1, 2).float().div_(255.0)
+        x = F.interpolate(x, size=(res, res), mode="bilinear", align_corners=False, antialias=False)
+        return x.to(dev, non_blocking=True) if x.device != dev else x
+    if all(isinstance(f, np.ndarray) and f.shape == frames[0].shape for f in frames):
+        x = torch.from_numpy(np.stack(frames)).to(dev, non_blocking=True)
+        x = x.flip(-1).permute(0, 3, 1, 2).float().div_(255.0)
+        return F.interpolate(x, size=(res, res), mode="bilinear", align_corners=False, antialias=False)
     out = []
     for f in frames:
-        t = (f if isinstance(f, torch.Tensor) else torch.from_numpy(f)).to(dev, non_blocking=True)
+        t = (f if isinstance(f, torch.Tensor) else torch.from_numpy(np.array(f, copy=True))).to(dev, non_blocking=True)
         t = t.flip(-1).permute(2, 0, 1).unsqueeze(0).float().div_(255.0)
         out.append(F.interpolate(t, size=(res, res), mode="bilinear", align_corners=False, antialias=False))
     return torch.cat(out)
