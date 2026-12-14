@@ -62,6 +62,36 @@ def test_the_source_display_shape_survives_the_mux(tmp_path, sar):
     assert shape == ("4:3,64:27" if sar == "4:3" else "1:1,16:9")
 
 
+def test_a_nearly_square_pixel_shape_counts_as_square(tmp_path):
+    from kukkiri.video_io import _pixel_shape, probe
+
+    assert _pixel_shape("1046390400:1046390401") is None and _pixel_shape("1000:1001") is None
+    assert _pixel_shape("1:1") is None and _pixel_shape("0:1") is None and _pixel_shape("N/A") is None
+    assert _pixel_shape("32:27") == (32, 27) and _pixel_shape("64:54") == (32, 27) and _pixel_shape("100:99") == (100, 99)
+    src = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=854x480:rate=24", "-t", "1", "-c:v", "libx264",
+                    "-bsf:v", "h264_metadata=sample_aspect_ratio=1046390400/1046390401", str(src)], check=True)
+    assert probe(src)["sar"] is None
+
+
+def test_a_pixel_shape_too_large_for_16_bits_is_kept_in_the_nearest_terms_that_fit():
+    from kukkiri.video_io import _pixel_shape
+
+    for text in ("65536:49151", "49151:65536"):
+        n, d = _pixel_shape(text)
+        a, b = map(int, text.split(":"))
+        assert max(n, d) <= 65535 and abs(n / d - a / b) < 1e-6 * a / b
+    assert _pixel_shape("100000:1") == (65535, 1) and _pixel_shape("1:1000000") is None
+
+
+def test_the_display_shape_is_given_in_lowest_terms(tmp_path, monkeypatch):
+    import kukkiri.mux as mux
+
+    monkeypatch.setattr(mux, "GrowingMp4", lambda *a, **k: type("G", (), {"stdin": None})())
+    m = LiveMuxer(tmp_path / "src.mp4", tmp_path / "out.mp4", 24, 1.0, sar=(32, 27), size=(720, 480))
+    assert m.final[-2:] == ["-aspect", "16:9"]
+
+
 def test_a_phone_video_keeps_its_rotation(tmp_path):
     from kukkiri.video_io import probe
 

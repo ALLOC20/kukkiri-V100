@@ -2,22 +2,25 @@
 
 # kukkiri (V100 Fork)
 
-> **NVIDIA Tesla V100 (`sm70`, 16 GB) Fork of [`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) `v0.15.7`**
-> Native FP16 TensorCore `W8A16` kernel + zero-OOM `one pass` (`staged=False`) execution for `kiyo-ltx-v1` and `kiyo-v4`.
+> **NVIDIA Tesla V100 (`sm70`, 16 GB) Fork of [`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) `v0.17.0`**
+> Native FP16 TensorCore `W8A16` kernel + zero-OOM `one pass` (`staged=False`) execution for `kiyo-ltx-v1.1`, `kiyo-ltx-v1`, and `kiyo-v4`.
 
 ### V100 Speed & VRAM at a Glance (`Tesla V100-SXM2-16GB`)
 
-#### 1. End-to-End Real Video (`kiyo-ltx-v1`, `1920×1080`, `one pass`)
+#### 1. End-to-End Real Video (`kiyo-ltx`, `1920×1080`, `one pass`)
 
-| Test Video | GPU & Config | Restored Frames | Inference Time (`done`) | Total Wall (`time`) | Speed / LTX Clip | Card VRAM (Peak / Range) & RAM |
+| Test Video | Model & GPU Config | Restored Frames | Inference Time (`done`) | Total Wall (`time`) | Speed / LTX Clip | Card VRAM (Peak / Range) & RAM |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`test3.mp4`** (`8553 s` / `2h22m`, 47.7% mosaic) | `GPU 1+0` (`x16`+`x8`, **`0/48` default**) | `134,052 / 256,329` (`11/11` parts) | **`11,025 s` (`3h03m45s`)** | `184m18.80s` | **`~23.2 fps`** (`7.0–10.1 s` GPU 1, `6.8–10.3 s` GPU 0) | **`11.2 GB` peak** (`5.9–10.7 GB`), `12.0 GB` locked RAM/proc |
-| **`test3.mp4`** (`8553 s` / `2h22m`, 47.7% mosaic) | `GPU 1+0` (`x16`+`x8`, `16/48` + `1.5 GB` budget) | `134,052 / 256,329` (`11/11` parts) | `11,047 s` (`3h04m07s`) | `184m37.11s` | `~23.1 fps` (`7.0–10.2 s` GPU 1, `7.4–11.0 s` GPU 0) | `15.5 GB` peak (`8.6–14.3 GB`), **`8.0 GB` locked RAM/proc** |
-| **`test2.mp4`** (`600 s` / `10 min`, 55.6% mosaic) | `GPU 1` (`PCIe 3.0 x16`, `0/48` blocks) | `11,721 / 17,983` | **`1550 s` (`25m50s`)** | `26m14.80s` | **`~11.6 fps`** (`7.4–9.6 s`/clip) | **`11.9 GB`** peak (`6.1–8.1 GB` steady), `12.0 GB` locked RAM |
-| **`test1.mp4`** (`60 s`, 100% mosaic) | `GPU 1` (`PCIe 3.0 x16`, `0/48` blocks) | `1931 / 1931` | **`298 s` (`4m58s`)** | `5m25.25s` | **`8–9 fps`** | `—` |
-| **`test1.mp4`** (`60 s`, GPU 1 busy) | `GPU 0` (`PCIe 3.0 x8`, `0/48` blocks) | `1931 / 1931` | **`317 s` (`5m17s`)** | `5m45.75s` | **`8 fps`** (`10.5 s`/clip) | `6.6 / 15.8 GB` steady |
+| **`test1.mp4`** (`60 s`, 100% mosaic) | **`kiyo-ltx-v1.1`** (`v0.17.0`, `GPU 1 x16`, `0/48`) | `1931 / 1931` | **`306 s` (`5m06s`)** | `5m34.53s` | **`~9 fps`** (`9.3 s` avg, `9.6 s` max) | **`11.9 GB`** (`11.09 GiB` peak, `5.6 / 15.8 GB` steady), `12.0 GB` locked RAM |
+| **`test1.mp4`** (`60 s`, 100% mosaic) | **`kiyo-ltx-v1`** (`v0.17.0`, `GPU 1 x16`, `0/48`) | `1931 / 1931` | **`286 s` (`4m46s`)** | `5m14.37s` | **`~9 fps`** (`249.7 s` remaster) | **`12.0 GB`** (`11.19 GiB` peak), `12.0 GB` locked RAM |
+| **`test3.mp4`** (`8553 s` / `2h22m`, 47.7% mosaic) | `kiyo-ltx-v1` (`v0.15.7`, `GPU 1+0` `x16`+`x8`, **`0/48`**) | `134,052 / 256,329` (`11/11` parts) | **`11,025 s` (`3h03m45s`)** | `184m18.80s` | **`~23.2 fps`** (`7.0–10.1 s` GPU 1, `6.8–10.3 s` GPU 0) | **`11.2 GB` peak** (`5.9–10.7 GB`), `12.0 GB` locked RAM/proc |
+| **`test3.mp4`** (`8553 s` / `2h22m`, 47.7% mosaic) | `kiyo-ltx-v1` (`v0.15.7`, `GPU 1+0` `x16`+`x8`, `16/48`) | `134,052 / 256,329` (`11/11` parts) | `11,047 s` (`3h04m07s`) | `184m37.11s` | `~23.1 fps` (`7.0–10.2 s` GPU 1, `7.4–11.0 s` GPU 0) | `15.5 GB` peak (`8.6–14.3 GB`), **`8.0 GB` locked RAM/proc** |
+| **`test2.mp4`** (`600 s` / `10 min`, 55.6% mosaic) | `kiyo-ltx-v1` (`v0.15.7`, `GPU 1 x16`, `0/48`) | `11,721 / 17,983` | **`1550 s` (`25m50s`)** | `26m14.80s` | **`~11.6 fps`** (`7.4–9.6 s`/clip) | **`11.9 GB`** peak (`6.1–8.1 GB` steady), `12.0 GB` locked RAM |
+| **`test1.mp4`** (`60 s`, GPU 1 busy) | `kiyo-ltx-v1` (`v0.15.7`, `GPU 0 x8`, `0/48`) | `1931 / 1931` | `317 s` (`5m17s`) | `5m45.75s` | `8 fps` (`10.5 s`/clip) | `6.6 / 15.8 GB` steady |
 
-> **Recommendation (`0/48` vs `16/48`)**: Default **`0/48`** hides PCIe H2D transfers behind `_Prefetch`, matching or slightly beating `16/48` (`11,025 s` vs `11,047 s`) while leaving `>4.6 GB` VRAM headroom (`11.2 GB` vs `15.5 GB` peak). Use `KUKKIRI_LTX_RESIDENT_BLOCKS=16 KUKKIRI_FRAME_BUDGET_GB=1.5 KUKKIRI_PRIMARY_BATCH=1` only when host RAM is tight (saves `4.0 GB` locked RAM per GPU worker).
+> **Notes**:
+> - `kiyo-ltx-v1.1` merges its `1.3 GB` LoRA into the shared INT8 transformer at load (`+~20 s` startup vs `v1`; identical **`~9 fps`** / **`251.0 s` vs `249.7 s`** remaster loop on `test1.mp4`).
+> - **`0/48` vs `16/48`**: Default **`0/48`** hides PCIe H2D transfers behind `_Prefetch`, matching or slightly beating `16/48` (`11,025 s` vs `11,047 s`) while leaving `>4.6 GB` VRAM headroom (`11.2 GB` vs `15.5 GB` peak). Use `KUKKIRI_LTX_RESIDENT_BLOCKS=16 KUKKIRI_FRAME_BUDGET_GB=1.5 KUKKIRI_PRIMARY_BATCH=1` only when host RAM is tight (saves `4.0 GB` locked RAM per GPU worker).
 
 #### 2. Component Speedups vs Alternatives (`Tesla V100-SXM2-16GB`)
 
@@ -90,14 +93,14 @@ Input ([-1,1], FP16) ─▶ Encoder down_blocks[0..6] (FP16 TensorCores, max |x|
 </details>
 
 <details>
-<summary><strong>All Modifications vs Upstream <code>v0.15.7</code></strong></summary>
+<summary><strong>All Modifications vs Upstream <code>v0.17.0</code></strong></summary>
 
-- **Upstream `v0.15.6–v0.15.7` Included**: `nv_video()` ffmpeg fallback when NVDEC/NVENC libraries are missing, `FfmpegVideoWriter` `.cpu().numpy()` fix, Unicode TRT path support, `CONFIDENT_SINGLE = 0.65` anti-flicker, and `--ltx-min-size` (`9%` default).
+- **Upstream `v0.15.8–v0.17.0` Included (ROCm/AMD excluded)**: `kiyo-ltx-v1.1` + shared VAE/prompt weights, subtitle preservation (`mux.py`/`video_io.py`, with `_shortens_packets()` FFmpeg `< 7.0` `mov_text` guard), 2-slot pinned ringbuffer loader (with GPU `to(torch.float16)` conversion in `_read_to_device` & `_load_transformer`), deferred crop averaging (`_union_rect()` for `mask_pool`), NVENC `P6` preset, OOM retry & `NaN` guards, FFmpeg 9 `frame_rate_mode`, `CONFIDENT_SINGLE = 0.65`, `--ltx-min-size`, and `--full-frame`.
 
 - **Volta `W8A16` Kernel**: [`w8a16_volta.cu`](kukkiri/w8a16_volta.cu) + [`w8a16.py`](kukkiri/w8a16.py) (`torch.library.custom_op("kukkiri::w8a16_linear")`), `_prepare_int8_linear()` in [`ltx.py`](kukkiri/ltx.py), `(7, 0)` gate in [`cli.py`](kukkiri/cli.py), TensorRT disabled for `sm < 7.5` in [`remaster.py`](kukkiri/remaster.py), `kukkiri-v100` entry in [`pyproject.toml`](pyproject.toml).
-- **FP16 & Precision**: `torch.float16` default (`_read_to_device`), `FP16_ENCODER_FP32_FROM = 7`, lightweight `linalg.vector_norm` `_fp32_norms` (keeps native `RMSNorm`/`LayerNorm` in FP16), eager VAE (`compile_transformer` retained) in [`ltx.py`](kukkiri/ltx.py).
+- **FP16 & Precision**: `torch.float16` default (`_read_to_device` + `_cast_fp16`), `FP16_ENCODER_FP32_FROM = 7`, lightweight `linalg.vector_norm` `_fp32_norms` (keeps native `RMSNorm`/`LayerNorm` in FP16), eager VAE (`compile_transformer` retained) in [`ltx.py`](kukkiri/ltx.py).
 - **One-Pass 16 GB OOM Fixes**: Retained `memory_efficient_decode` + `_fp32_pixel_norm_inplace` ([`ltx.py`](kukkiri/ltx.py)), removed `rfdetr` global `cudnn.flags` toggle via `_enable_cudnn_depthwise` ([`detector.py`](kukkiri/detector.py)), scoped `3 GB` budget to non-LTX ([`remaster.py`](kukkiri/remaster.py)), subprocess `plan()` in `_plan_subproc` ([`split.py`](kukkiri/split.py)), `expandable_segments:True` ([`__init__.py`](kukkiri/__init__.py)).
-- **Speedups, TTY & Tests**: Vectorized `_model_input`, 8-thread `mask_pool` ([`streaming.py`](kukkiri/streaming.py)), async batch feed ([`staged.py`](kukkiri/staged.py)), subprocess keyframe check & `-q` filter ([`cli.py`](kukkiri/cli.py)), `-nostdin` + `stdin=DEVNULL` across all `ffmpeg`/`ffprobe` calls, tests in [`tests/test_v100_ops.py`](tests/test_v100_ops.py) & [`tests/test_alloc_conf.py`](tests/test_alloc_conf.py).
+- **Speedups, TTY & Tests**: Vectorized `_model_input`, `_union_rect` + 8-thread `mask_pool` ([`streaming.py`](kukkiri/streaming.py)), async batch feed ([`staged.py`](kukkiri/staged.py)), subprocess keyframe check & `-q` filter ([`cli.py`](kukkiri/cli.py)), `-nostdin` + `stdin=DEVNULL` across all `ffmpeg`/`ffprobe` calls, tests in [`tests/test_v100_ops.py`](tests/test_v100_ops.py) & [`tests/test_alloc_conf.py`](tests/test_alloc_conf.py).
 
 </details>
 
@@ -170,23 +173,23 @@ nodes (they run an installed kukkiri), plus a core-nodes workflow for the kiyo-l
 
 ## Models
 
-| | kiyo-v4 (default) | kiyo-ltx-v1 |
+| | kiyo-v4 (default) | kiyo-ltx-v1.1 |
 |---|---|---|
 | Best for | speed | the clearest detail on larger mosaics |
 | GPU memory | 6 GB or more (videos above 1080p are restored at 1080p below 8 GB) | 8 GB or more (slower below 32 GB) |
-| First-use download | about 450 MB | about 15 GB |
+| First-use download | about 450 MB | about 17 GB |
 | Speed on a high-end GPU | a 2-minute 720p film in about 20 seconds | a 10-second 1080p clip in about 45 seconds, including loading the model |
 
 Smaller GPUs are slower. The weights are downloaded on first use ([where they go](docs/weights.md)), and the first run
 on a machine takes a few extra minutes to prepare the GPU. kiyo-ltx sends small mosaics to kiyo and the larger ones to
 Lightricks' LTX-2.5 video model, fine-tuned to restore mosaics; its memory modes, system memory needs and licence are
-in [docs/kiyo-ltx.md](docs/kiyo-ltx.md).
+in [docs/kiyo-ltx.md](docs/kiyo-ltx.md). The previous `kiyo-ltx-v1` is still available.
 
 ## Usage
 
 ```
 kukkiri restore input.mp4 -o restored.mp4
-kukkiri restore input.mp4 --model kiyo-ltx-v1
+kukkiri restore input.mp4 --model kiyo-ltx-v1.1
 kukkiri restore movies/ extra.mkv -o restored/                       # several files and folders, one after another
 kukkiri restore input.mp4 -o section.mp4 --start 37:45 --duration 30   # only part of a video
 ```
@@ -196,6 +199,8 @@ file and skips it when there is nothing to restore (already uncensored or alread
 is declined or fails is reported and the rest go on; earlier kukkiri outputs in those folders are left out. Inputs the
 GPU decoder cannot read directly (AVI, WMV, MPEG-TS, ...) are converted to MP4 first.
 
+Subtitles are kept. Image subtitles (e.g. Blu-ray) need an `.mkv` output: `-o restored.mkv`.
+
 The output can be played while it is written (`<name>.part`, renamed when done; in the app, **Watch** opens it in VLC,
 except with kiyo-ltx on GPUs under 15 GB, or under 20 GB for video above 1080p, which write the video only in their last pass). On an NVIDIA GPU, a video of 15
 minutes or more is restored in parts, kept in a `<output>.kukkiri-job` folder until it is done: if the restore is
@@ -204,10 +209,10 @@ twice the output's size on the output's disk.
 
 | Option | |
 |---|---|
-| `--model` | `kiyo-v4` (default), `kiyo-ltx-v1` or `kiyo-v3` |
+| `--model` | `kiyo-v4` (default), `kiyo-ltx-v1.1`, `kiyo-ltx-v1` or `kiyo-v3` |
 | `--sensitivity high` / `low` | `high` also finds faint or small mosaics (and may touch things that are not mosaics), `low` makes fewer false finds |
 | `--max-1080p` | restore sources above 1080p (4K) at 1080p: faster, smaller files |
-| `--ltx-strength 0.7` | kiyo-ltx: how strongly its restoration training applies (default 1.0; 0.7 to 1.2 recommended). Lower invents less detail but restores less firmly; other values download a 1.3 GB file once |
+| `--ltx-strength 0.7` | kiyo-ltx: how strongly its restoration training applies (default 1.0; 0.7 to 1.2 recommended). Lower invents less detail but restores less firmly |
 | `--keep-fps` | kiyo-ltx: keep sources above 30 fps at their full rate (about twice as slow; by default 59.94 becomes 29.97) |
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
 | `--vr sbs` | side-by-side 180° VR video ([details](docs/vr.md)) |
@@ -228,7 +233,7 @@ kukkiri add-mosaic input.mp4
 
 Adds a block mosaic (blocks of about a 36th of the frame height, on a grid fixed to the frame) over the areas
 that are normally censored, written next to the input as `<name>.kukkiri-mosaic.mp4` (or to `-o`). `--block` sets the
-block size in pixels; `--sensitivity high` misses fewer. It needs only the kiyo-v4 weights. It is best effort: a frame
+block size in pixels; `--sensitivity high` misses fewer. Subtitles are kept. It needs only the kiyo-v4 weights. It is best effort: a frame
 the detector misses for longer than a few frames stays uncensored, so check the result before relying on it.
 
 ## Limitations

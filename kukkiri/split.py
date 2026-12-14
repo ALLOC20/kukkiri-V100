@@ -299,6 +299,10 @@ def _release_between_parts() -> None:
         torch.cuda.empty_cache()
 
 
+def _part_out(repeats: list[int] | None, a: int, b: int, done: int) -> int:
+    return sum(repeats[a : min(a + done, b)]) if repeats else done
+
+
 def _short_end_ok(got: int, want: int, i: int, meta: dict) -> bool:
     return i == len(meta["parts"]) - 1 and want - max(2, round(meta["fps"])) <= got <= want
 
@@ -319,7 +323,7 @@ class _Truncated(Exception):
 
 def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minutes: float = 10.0,
                    threshold: float | None = None, ffmpeg: str = "ffmpeg", progress=None, original=None,
-                   section=None, restart: bool = False, **_):
+                   section=None, restart: bool = False, subtitles=None, **_):
     import shutil
 
     job = job_dir(dst)
@@ -343,12 +347,12 @@ def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minut
             _clear(job)
         try:
             r = _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
-                            section, repaired=None)
+                            section, repaired=None, subtitles=subtitles)
         except _Truncated as t:
             print("a part ended early (a damaged source): restoring again from a repaired copy", file=sys.stderr,
                   flush=True)
             r = _split_once(src, dst, weights_dir, config, gpus, part_minutes, threshold, ffmpeg, progress, original,
-                            section, repaired=t.expected)
+                            section, repaired=t.expected, subtitles=subtitles)
         shutil.rmtree(job, ignore_errors=True)
         return r
     except BaseException:
@@ -360,20 +364,20 @@ def remaster_split(src, dst, weights_dir, *, config, gpus: list[int], part_minut
 
 
 def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpeg, progress, original, section,
-                repaired: int | None):
+                repaired: int | None, subtitles=None):
     import json
     import shutil
     import subprocess
     import threading
     import time
 
-    from kukkiri.device import Device, pick
+    from kukkiri.device import nvidia
     from kukkiri.mux import LiveMuxer
     from kukkiri.remaster import ProgressEvent, RemasterResult, _output_size, remaster, stream_rate
     from kukkiri.video_io import frame_repeats, probe
     from kukkiri.video_io_gpu import gpu_readable_source, repair_source
 
-    if pick() is not Device.CUDA:
+    if not nvidia():
         raise RuntimeError("--gpus needs NVIDIA GPUs")
     from kukkiri.device import nv_video
     from kukkiri.errors import Explained
@@ -412,7 +416,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             base = repair_source(base, job, ffmpeg=ffmpeg)
         readable = Path(gpu_readable_source(base, job, ffmpeg=ffmpeg)).resolve()
     info = probe(readable)
-    fps, stride = stream_rate(info, cfg, given.name)
+    fps, stride = stream_rate(info, cfg, given.name, readable)
     n_src = int(info.get("nb_frames") or 0)
     if repaired is not None and n_src < repaired - max(2, round(fps)):
         from kukkiri.errors import SourceTruncated
@@ -421,7 +425,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     if not n_src:
         _clear(job)
         return remaster(src, dst, weights_dir, config=cfg, threshold=threshold, ffmpeg=ffmpeg, progress=progress,
-                        **({"original": original} if original else {}))
+                        subtitles=subtitles, **({"original": original} if original else {}))
     height, width = int(info.get("height") or 0), int(info.get("width") or 0)
     scale_to = None if cfg.vr else _output_size(height, width, cfg.max_pixels)
     if meta is None:
@@ -509,7 +513,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                         done[msg["part"]] = n_out(*bounds[msg["part"]])
                         finished[msg["part"]].set()
                     elif "done" in msg:
-                        progress_parts[msg["part"]] = msg["done"]
+                        progress_parts[msg["part"]] = _part_out(repeats, *bounds[msg["part"]], msg["done"])
                 p.wait()
             if p.returncode == TRUNCATED_EXIT:
                 truncated.append(g)
@@ -561,7 +565,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                 recent.pop(0)
             if rate > 0 and now - recent[0][0] >= 60 and got > recent[0][1]:
                 rate = min(rate, (got - recent[0][1]) / (now - recent[0][0]))
-            eta = (total_out - got) / rate if rate > 0 else None
+            eta = max(0.0, (total_out - got) / rate) if rate > 0 else None
             stage = "remaster" if first else "preparing"
             progress(ProgressEvent(min(99.0, 100.0 * got / max(total_out, 1)), stage, got, total_out, eta))
 
@@ -587,7 +591,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                     if mux is None and held and r:
                         mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, ffmpeg=ffmpeg, sar=info.get("sar"),
                                         size=(r["width"], r["height"]), rotation=info.get("rotation", 0),
-                                        codec=cfg.codec)
+                                        codec=cfg.codec, subtitles=subtitles)
                         mux_size = (r["width"], r["height"])
                         for d in held:
                             mux.stdin.write(d)
@@ -603,7 +607,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                             if size:
                                 mux = LiveMuxer(readable, dst, fps_out, total_out / fps_out, ffmpeg=ffmpeg,
                                                 sar=info.get("sar"), size=size, rotation=info.get("rotation", 0),
-                                                codec=cfg.codec)
+                                                codec=cfg.codec, subtitles=subtitles)
                                 mux_size = size
                                 for d in held:
                                     mux.stdin.write(d)
@@ -663,6 +667,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
         source_bitrate=first_r["source_bitrate"], output_bitrate=int(probe(dst).get("bit_rate") or 0),
         output_bytes=dst.stat().st_size,
         tracks=[(s + off, e + off, a) for off, r in results for s, e, a in r["tracks"]],
+        face_tracks=[(s + off, e + off) for off, r in results for s, e in r.get("face_tracks", [])],
     )
 
 

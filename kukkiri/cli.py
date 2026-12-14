@@ -99,7 +99,25 @@ def _windows_nvidia_adapters() -> list[tuple[str, float]] | None:
     return found
 
 
-def _setup_line(model: str) -> str:
+_NOT_SHOWN = {"input", "output", "model", "weights", "ffmpeg", "verbose", "cmd"}
+
+
+def _options(args) -> str:
+    out = []
+    for k, v in sorted(vars(args).items()):
+        if k in _NOT_SHOWN or k.startswith("_"):
+            continue
+        name = k.replace("_", "-")
+        if isinstance(v, bool):
+            out.append(f"{name}={'on' if v else 'off'}")
+        elif v is None:
+            out.append(f"{name}=auto")
+        elif not ("/" in str(v) or "\\" in str(v)):
+            out.append(f"{name}={v:g}" if isinstance(v, float) else f"{name}={v}")
+    return " ".join(out)
+
+
+def _setup_line(model: str, args=None) -> str:
     import platform
 
     import torch
@@ -130,6 +148,9 @@ def _setup_line(model: str) -> str:
         knobs.append(f"PYTORCH_CUDA_ALLOC_CONF={alloc}")
     if knobs:
         parts.append("settings " + " ".join(knobs))
+    options = _options(args) if args is not None else ""
+    if options:
+        parts.append("options " + options)
     return "setup: " + ", ".join(parts)
 
 
@@ -271,7 +292,7 @@ def _restore(args) -> int:
                   f"restore VR with {MODELS[0]} instead", file=sys.stderr)
             return 1
     if args.full_frame and (not is_ltx(version) or getattr(args, "vr", None)):
-        print("error: --full-frame needs --model kiyo-ltx-v1, and does not work with --vr", file=sys.stderr)
+        print("error: --full-frame needs a kiyo-ltx model, and does not work with --vr", file=sys.stderr)
         return 1
     if getattr(args, "low_ram", False):
         os.environ["KUKKIRI_LOW_RAM"] = "1"
@@ -287,7 +308,7 @@ def _restore(args) -> int:
                 return 1
             os.environ[env] = f"{value:g}"
     limits.apply()
-    print(_setup_line(args.model), file=sys.stderr)
+    print(_setup_line(args.model, args), file=sys.stderr)
     from kukkiri.remaster import sweep_stale_work
 
     sweep_stale_work()
@@ -304,7 +325,9 @@ def _restore(args) -> int:
     if strength not in (None, 1.0) and not is_ltx(version):
         print(f"note: --ltx-strength applies to kiyo-ltx only; ignored with {args.model}", file=sys.stderr)
         args.ltx_strength = strength = 1.0
-    if strength is not None and strength != 1.0 and is_ltx(version):
+    from kukkiri.weights import has_adapter
+
+    if strength is not None and strength != 1.0 and is_ltx(version) and not has_adapter(version):
         from kukkiri.weights import LORAS, fetch_lora
 
         if version not in LORAS:
@@ -380,6 +403,22 @@ def _restore(args) -> int:
     return 1 if counts["failed"] else 0
 
 
+def _subtitle_source(src: Path, dst: Path, section: bool = False) -> Path | None:
+    from kukkiri.video_io import subtitle_codecs, subtitle_options
+
+    codecs = subtitle_codecs(src)
+    if not codecs:
+        return None
+    if section:
+        print("subtitles are not kept when only a section is restored", file=sys.stderr)
+        return None
+    left = subtitle_options(codecs, dst, 1)[1]
+    if left:
+        print(f"{left} of {len(codecs)} subtitle tracks not kept (image subtitles and other formats mp4 cannot hold): "
+              "name the output .mkv (-o) to keep them", file=sys.stderr)
+    return src if left < len(codecs) else None
+
+
 def _tag(args) -> str:
     if args.cmd == "add-mosaic":
         return f"{OUTPUT_TAG}-mosaic"
@@ -401,6 +440,7 @@ def _add_mosaic_one(src: Path, dst: Path, args) -> int:
         threshold = args.threshold if args.threshold is not None else ADD_MOSAIC_THRESHOLD * SENSITIVITY[args.sensitivity]
         args._detector = CensorDetector(detector_checkpoint(Path(args.weights)), threshold=threshold, device=pick().value,
                                         size=RFDETRSize(detector_size(version_of(args.model))))
+    _subtitle_source(src, dst)
     t0 = time.time()
     done, n = add_mosaic(src, dst, args._detector, block=args.block, ffmpeg=args.ffmpeg,
                      progress=lambda pct: print(f"\rmosaic: {pct:5.1f}%   ", end="", file=sys.stderr, flush=True))
@@ -500,7 +540,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
         from kukkiri.split import ETA_WINDOW_S
 
         this_pass = " in this pass" if ev.stage in ("detect", "ltx") else ""
-        eta = f", {ev.eta_s / 60:.1f} min left{this_pass}" if ev.eta_s else ""
+        eta = f", {ev.eta_s / 60:.1f} min left{this_pass}" if (ev.eta_s or 0) > 0 else ""
         now, seen = time.monotonic(), recent.setdefault(ev.stage, [])
         if seen and ev.frames_done < seen[-1][1]:
             seen.clear()
@@ -522,7 +562,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     cfg = RemasterConfig(detector_size=detector_size(version),
                          max_pixels=1920 * 1088 if args.max_1080p or small else None,
                          threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
-                         ltx=is_ltx(version), max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
+                         ltx=is_ltx(version), version=version, max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
                          bitrate_factor=QUALITY[getattr(args, "quality", "same")], bitrate=getattr(args, "bitrate", None),
                          ltx_strength=1.0 if getattr(args, "ltx_strength", None) is None else args.ltx_strength,
@@ -535,17 +575,21 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     if gpus:
         from functools import partial
 
+        from kukkiri.remaster import _free_previous_models
         from kukkiri.split import remaster_split
 
+        _free_previous_models()
         minutes = float(os.environ.get("KUKKIRI_SPLIT_MINUTES", SPLIT_PART_MIN))
         remaster = partial(remaster_split, gpus=gpus, part_minutes=minutes, original=original, section=section,
                            restart=getattr(args, "restart", False))
     from kukkiri.mux import partial_path
 
+    subtitles = _subtitle_source(Path(original or src), Path(dst), section=bool(section))
     print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
     _RAN[0] = True
     try:
-        r = remaster(src, dst, weights, config=cfg, threshold=args.threshold, ffmpeg=args.ffmpeg, progress=progress)
+        r = remaster(src, dst, weights, config=cfg, threshold=args.threshold, ffmpeg=args.ffmpeg, progress=progress,
+                     subtitles=subtitles)
     except BaseException as e:
         from kukkiri.split import JobBusy
 
@@ -562,6 +606,11 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
             print("\n" + "".join(traceback.format_exception(e))[-4000:], file=sys.stderr)
             raise Explained(why) from e
         raise
+    from kukkiri.remaster import face_note
+
+    note = face_note(getattr(r, "face_tracks", None), r.fps, section[0] if section else 0.0)
+    if note:
+        print(note, file=sys.stderr)
     print(f"\ndone: {r.output} ({r.frames_touched} of {r.frames} frames restored, {r.total_s:.0f} s)", file=sys.stderr)
     if not r.frames_touched:
         print("no mosaics found, so the video is unchanged. If it has one, try --sensitivity high, or --full-frame "
@@ -578,7 +627,6 @@ SPLIT_FROM_MIN = 15
 
 
 def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
-    from kukkiri.device import Device, pick
     from kukkiri.split import job_dir
 
     spec = getattr(args, "gpus", None)
@@ -586,7 +634,7 @@ def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
         return _parse_gpus(spec)
     from kukkiri.device import nv_video
 
-    if os.environ.get("KUKKIRI_SPLIT") == "0" or pick() is not Device.CUDA or not nv_video():
+    if os.environ.get("KUKKIRI_SPLIT") == "0" or not nv_video():
         return None
     from kukkiri.video_io import probe
 
@@ -602,7 +650,7 @@ def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
 
 
 def _parse_gpus(spec: str) -> list[int]:
-    n = _nvidia_gpu_count() or 1
+    n = _gpu_count() or 1
     try:
         gpus = list(range(n)) if spec == "all" else [int(g) for g in spec.split(",")]
     except ValueError:
@@ -678,7 +726,7 @@ def _check(args) -> int:
     import shutil
     import subprocess
 
-    from kukkiri.weights import RELEASES, default_dir, download_size, is_ltx, missing, pending_bytes, verify, version_of
+    from kukkiri.weights import RELEASES, SHARED, copied_bytes, default_dir, download_size, files, is_ltx, missing, pending_bytes, place, verify, version_of
 
     def emit(item, status, detail, item_args=None, **kw):
         print(json.dumps({"item": item, "item_args": item_args or {}, "status": status, "detail": detail, "args": kw},
@@ -738,10 +786,11 @@ def _check(args) -> int:
     while not where.exists() and where != where.parent:
         where = where.parent
     free = shutil.disk_usage(where).free / 1e9
-    need = pending_bytes(version, weights) / 1e9 if missing(weights, version) else 0.0
+    need = (pending_bytes(version, weights) + copied_bytes(version, weights)) / 1e9 if missing(weights, version) else 0.0
     if need and free < need + 5:
-        emit("Free disk space", "warn", "{free} GB free on {path}: the {model} download needs about {size}",
-             free=f"{free:.0f}", path=str(where), model="kiyo-ltx" if is_ltx(version) else model, size=download_size(version, weights))
+        emit("Free disk space", "warn", "{free} GB free on {path}: {model} needs about {size} of disk space",
+             free=f"{free:.0f}", path=str(where), model="kiyo-ltx" if is_ltx(version) else model,
+             size=f"{need:.0f} GB" if need >= 1 else f"{need * 1e3:.0f} MB")
     else:
         emit("Free disk space", "warn" if free < 5 else "ok",
              "{free} GB free on {path}: free some space before restoring" if free < 5 else "{free} GB free on {path}",
@@ -752,9 +801,10 @@ def _check(args) -> int:
              {"model": shown}, size=download_size(version, weights))
     elif missing(weights, version):
         emit("Model files ({model})", "info", "found (downloaded by hand): checked and set up when you start restoring", {"model": shown})
-    elif verify(weights, version):
+    elif bad := verify(weights, version):
+        local = files(version)[bad[0]][0]
         emit("Model files ({model})", "fail", "damaged: delete {path} and restore again to download them anew",
-             {"model": shown}, path=str(weights))
+             {"model": shown}, path=str(place(weights, version, local).parent if local.startswith(f"{SHARED}/") else weights))
     else:
         emit("Model files ({model})", "ok", "downloaded and verified", {"model": shown})
     ff = shutil.which(args.ffmpeg)
@@ -770,11 +820,11 @@ def _check(args) -> int:
     return 0
 
 
-def _nvidia_gpu_count() -> int | None:
+def _gpu_count() -> int | None:
     import subprocess
 
     try:
-        out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=20)
+        out = subprocess.run(["nvidia-smi", "-L"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return sum(line.startswith("GPU ") for line in out.stdout.splitlines()) if out.returncode == 0 else None
@@ -789,7 +839,7 @@ def _small_gpus(args) -> bool:
 
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=20)
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
         mib = [float(x) for x in out.stdout.split()] if out.returncode == 0 else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         mib = []
@@ -807,7 +857,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("restore", help="restore videos")
     r.add_argument("input", nargs="+", help="video files and/or folders (searched recursively)")
-    r.add_argument("-o", "--output", help="output mp4 for one input file, else an output folder "
+    r.add_argument("-o", "--output", help="output video for one input file (.mp4, or .mkv), else an output folder "
                    "(default: <name>.kukkiri-<model>.mp4 next to each input)")
     r.add_argument("--model", help=f"model to restore with: {', '.join(MODELS)} (default: the latest, {MODELS[0]}); "
                    "restored files are named after it")
@@ -855,7 +905,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--bitrate", type=_positive, metavar="MBPS", help="output video's average bitrate in Mbps, e.g. 12 "
                    "(peaks may reach 1.25x); replaces --quality")
     r.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
-    r.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
+    r.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (default: the first)")
     r.add_argument("--gpus", help="restore each video split across these NVIDIA GPUs at once, e.g. 0,1 or all; an "
                    "interrupted run resumes when run again")
     r.add_argument("--restart", action="store_true", help="with --gpus: start over instead of resuming an "
@@ -864,7 +914,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("-q", "--quiet", action="store_true", help="suppress non-error warnings from detector and torch.jit")
     m = sub.add_parser("add-mosaic", help="add mosaics: a block mosaic over the areas that are normally censored")
     m.add_argument("input", nargs="+", help="video files and/or folders (searched recursively)")
-    m.add_argument("-o", "--output", help="output mp4 for one input file, else an output folder "
+    m.add_argument("-o", "--output", help="output video for one input file (.mp4, or .mkv), else an output folder "
                    "(default: <name>.kukkiri-mosaic.mp4 next to each input)")
     m.add_argument("--block", type=int, default=None, help="mosaic block size in pixels (default: frame height / 36)")
     m.add_argument("--sensitivity", choices=list(SENSITIVITY), default="normal",
@@ -875,10 +925,10 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--weights", help="weights directory (default: KUKKIRI_WEIGHTS or a per-user folder); "
                    "missing weights are downloaded on first use")
     m.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
-    m.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
+    m.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (default: the first)")
     m.add_argument("-v", "--verbose", action="store_true")
     m.add_argument("-q", "--quiet", action="store_true", help="suppress non-error warnings from detector and torch.jit")
-    m.set_defaults(model=None, start=None, duration=None, vr=None)
+    m.set_defaults(model=None, start=None, duration=None, vr=None, full_frame=False)
     w = sub.add_parser("_parts")
     w.add_argument("job")
     w.add_argument("parts")
@@ -892,12 +942,12 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--weights", help="weights directory (default: KUKKIRI_WEIGHTS or a per-user folder)")
     c.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
     c.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
-    c.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
+    c.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (default: the first)")
     args = p.parse_args(argv)
     if getattr(args, "gpus", None):
         args.gpu = _parse_gpus(args.gpus)[0]
     if getattr(args, "gpu", None) is not None:
-        n = _nvidia_gpu_count()
+        n = _gpu_count()
         if n is not None and not 0 <= args.gpu < n:
             print(f"error: --gpu {args.gpu}: this machine has " + ("GPU 0" if n == 1 else f"GPUs 0 to {n - 1}"),
                   file=sys.stderr)

@@ -37,14 +37,18 @@ def pick() -> Device:
     return Device.CUDA
 
 
+def nvidia() -> bool:
+    return pick() is Device.CUDA
+
+
 _nv_video: bool | None = None
 
 
 def nv_video() -> bool:
     global _nv_video
     if _nv_video is None:
-        _nv_video = pick() is Device.CUDA and _nv_video_libs()
-        if not _nv_video and pick() is Device.CUDA:
+        _nv_video = nvidia() and _nv_video_libs()
+        if not _nv_video and nvidia():
             import torch
 
             if torch.cuda.is_available():
@@ -71,7 +75,7 @@ def half_broken() -> bool:
     env = os.environ.get("KUKKIRI_FP32")
     if env:
         return env == "1"
-    if pick() is not Device.CUDA:
+    if not nvidia():
         return False
     import torch
 

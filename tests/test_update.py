@@ -393,6 +393,15 @@ def test_a_process_with_a_bare_name_is_not_taken_for_kukkiri(tmp_path, monkeypat
     assert launcher._others_running(app, 15.0) is False
 
 
+def test_a_test_build_offers_no_updates(tmp_path, monkeypatch):
+    from kukkiri import update
+
+    monkeypatch.setattr(update, "install_dir", lambda: tmp_path)
+    assert not update.test_build()
+    (tmp_path / update.TEST_BUILD).write_text("test build")
+    assert update.test_build()
+
+
 def test_changes_drops_download_line_and_install():
     from kukkiri.update import changes
     for first in ("Windows: [download kukkiri-setup.exe](u)\n\n", ""):

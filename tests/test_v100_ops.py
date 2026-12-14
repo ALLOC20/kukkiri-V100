@@ -224,7 +224,7 @@ def test_ltx_restorer_keeps_memory_efficient_decode_on_volta(monkeypatch, tmp_pa
     enc = FakeVAE()
     dec = FakeVAE()
 
-    monkeypatch.setattr("kukkiri.weights.ltx_paths", lambda p: (tmp_path / "tr", tmp_path / "vae", tmp_path / "prompt"))
+    monkeypatch.setattr("kukkiri.weights.ltx_paths", lambda p, v=None: (tmp_path / "tr", tmp_path / "vae", tmp_path / "prompt"))
     monkeypatch.setattr(ltx, "load_file", lambda p: {"video_encoding": torch.zeros(1, 1)})
     monkeypatch.setattr(ltx, "_load_transformer", lambda *a, **k: torch.nn.Identity())
     monkeypatch.setattr(ltx, "_prepare_int8_linear", lambda *a, **k: None)
@@ -269,8 +269,9 @@ def test_ffmpeg_calls_isolate_stdin_and_preserve_tty_echo(monkeypatch, tmp_path)
                     assert "stdin" in kw, f"{py.name}:{node.lineno} missing stdin=... in subprocess.{node.func.attr}"
 
     # 2. Verify gate._reader passes -nostdin and stdin=DEVNULL and leaves a real PTY's ECHO flag intact.
-    from kukkiri import gate
+    from kukkiri import gate, video_io
 
+    video_io.frame_rate_mode("ffmpeg", "passthrough")
     seen = []
 
     class FakeProc:
@@ -353,4 +354,59 @@ def test_fp32_norms_skips_native_torch_norms_but_wraps_custom():
     assert holder.custom.weight.dtype == torch.float32
     y = holder.custom(torch.ones((1, 4), dtype=torch.float16))
     assert holder.custom.seen_dtype == torch.float32 and y.dtype == torch.float16
+
+
+def test_read_to_device_fp16_casts_bfloat16_and_non_scale_float32(tmp_path, monkeypatch):
+    from safetensors.torch import save_file
+
+    from kukkiri import ltx
+
+    if not torch.cuda.is_available():
+        return
+    g = torch.Generator().manual_seed(7)
+    ts = {
+        "a.weight": torch.randn(32, 16, generator=g).to(torch.bfloat16),
+        "b.bias": torch.randn(16, generator=g),
+        "c.q.weight": torch.randint(-127, 127, (16, 16), generator=g, dtype=torch.int8),
+        "c.q.weight_scale": torch.rand(16, generator=g),
+    }
+    p = tmp_path / "fp16.safetensors"
+    save_file(ts, str(p))
+    for budget in (1 << 62, 0):
+        monkeypatch.setattr(ltx, "_pin_budget", lambda b=budget: b)
+        got = ltx._read_to_device(p, torch.device("cuda"), fp16=True)
+        assert got["a.weight"].device.type == "cuda" and got["a.weight"].dtype == torch.float16
+        assert torch.allclose(got["a.weight"].cpu().float(), ts["a.weight"].float(), atol=1e-2)
+        assert got["b.bias"].dtype == torch.float16
+        assert torch.allclose(got["b.bias"].cpu().float(), ts["b.bias"], atol=1e-2)
+        assert got["c.q.weight"].dtype == torch.int8 and torch.equal(got["c.q.weight"].cpu(), ts["c.q.weight"])
+        assert got["c.q.weight_scale"].dtype == torch.float32 and torch.equal(got["c.q.weight_scale"].cpu(), ts["c.q.weight_scale"])
+
+
+def test_union_rect_and_blend_mask_prefetch_match_sum_crops():
+    from kukkiri.geometry import blend_mask
+    from kukkiri.streaming import _accumulate_job_gpu, _blend_frame_gpu, _union_rect
+
+    tr = types.SimpleNamespace(
+        track_id=1,
+        masks={0: np.ones((64, 64), np.float32)},
+        ltx_frames=set(),
+        fade={},
+    )
+    cc = types.SimpleNamespace(pads=[(0, 0)], sizes=[(16, 16)], rects=[(8, 12, 24, 28)], fish=None, eye=0)
+    cc2 = types.SimpleNamespace(pads=[(0, 0)], sizes=[(16, 16)], rects=[(12, 16, 32, 36)], fish=None, eye=0)
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    restored = torch.full((1, 16, 16, 3), 200.0, dtype=torch.float32, device=dev)
+    acc: dict = {}
+    _accumulate_job_gpu(tr, [0], {0: 0.5}, cc, restored, 1, acc)
+    _accumulate_job_gpu(tr, [0], {0: 0.5}, cc2, restored, 1, acc)
+    rect = _union_rect(acc[(1, 0)])
+    assert rect == (8, 12, 32, 36)
+    mask = blend_mask(tr.masks[0], rect, (64, 64))
+    assert mask.shape[:2] == (24, 24)
+    if torch.cuda.is_available():
+        fut = types.SimpleNamespace(result=lambda m=mask: m)
+        frame = torch.zeros((64, 64, 3), dtype=torch.uint8, device="cuda")
+        assert _blend_frame_gpu(0, [tr], acc, frame, (64, 64), {(1, 0): fut})
+        assert int(frame[14, 14].max().item()) > 0
 

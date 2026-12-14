@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.17.0
+
+### New
+
+- New model kiyo-ltx-v1.1: invents fewer artifacts (e.g. hands) on ambiguous mosaics
+- kiyo-ltx updates now download as small add-ons to a shared base model, so they are much quicker; this first one needs a one-time download of about 17 GB
+- Embedded subtitles are kept in restored and add-mosaic videos: text subtitles go into the mp4, with their languages; name the output `.mkv` (`-o`) to keep every track as it is, image subtitles and fonts included. A section is written without subtitles ([#26](https://github.com/treehog2/kukkiri/pull/26), [#35](https://github.com/treehog2/kukkiri/pull/35), thanks to @hanulis and @MisterMcDuck for the idea)
+
+### Fixes
+
+- Videos whose pixels are almost but not exactly square no longer come out squashed ([#38](https://github.com/treehog2/kukkiri/issues/38))
+- The time left is never shown as negative, and long restores split into parts count their progress correctly ([#37](https://github.com/treehog2/kukkiri/issues/37))
+- Larger text and a clearer progress bar in the app ([#32](https://github.com/treehog2/kukkiri/issues/32))
+- A video a frame or two short of its stated length is restored normally instead of being redone ([#34](https://github.com/treehog2/kukkiri/issues/34))
+- Restoring several videos in one go no longer runs out of GPU memory on 24 GB cards
+- kiyo-v4 no longer runs out of GPU memory on 8 GB cards ([#20](https://github.com/treehog2/kukkiri/issues/20))
+- AMD: with a CPU's integrated graphics listed first, kukkiri now uses the graphics card instead; `HIP_VISIBLE_DEVICES` still chooses another GPU
+
+## 0.16.2
+
+### Fixes
+
+- Videos with a wrong frame rate in the file no longer come out too long and out of sync
+- Logs list all restore options
+- The add-mosaic command works again
+- kiyo-ltx's memory-mapped test option no longer turns restored areas black on Windows
+- If kiyo-ltx produces invalid values (NaN), the restore stops with an error instead of writing black areas
+
+## 0.16.1
+
+### Fixes
+
+- Faster restores: up to about 35% less time with kiyo-v4 and kiyo-ltx, most on 1080p and larger videos
+- kiyo-ltx starts faster on GPUs with 32 GB or more: its model loads in seconds on Linux and in about half the time on Windows with NVIDIA
+- Clearer logs: face mosaics left unrestored on purpose are listed with their times
+
+## 0.16.0
+
+### New
+
+- AMD GPUs (alpha): Radeon RX 7900 / 7800 / 7700 and RX 9070 / 9060 on Windows 11 ([kukkiri-setup-amd.exe](https://huggingface.co/treehog/kukkiri/resolve/main/windows/kukkiri-setup-amd.exe)) and Linux. Slower than NVIDIA
+- Settings profiles: save the restore settings under a name and switch between them (Advanced)
+- When the queue finishes, the PC can sleep or shut down (the button next to Watch)
+
+### Fixes
+
+- A clip that runs out of GPU memory in kiyo-ltx is tried once more before the restore fails
+- Restores work with FFmpeg 9 (they failed at once with "Unrecognized option 'vsync'"); FFmpeg 4.4 keeps working
+- Less GPU memory for 4K VR and other video above 1080p, which ran out of memory on 16 GB cards
+
+## 0.15.8
+
+### Fixes
+
+- kiyo-ltx on Windows runs at full speed when kukkiri or its models folder is in a folder with non-English characters (it ran uncompiled, slower)
+
 ## 0.15.7
 
 ### Fixes

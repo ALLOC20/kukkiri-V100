@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ import pytest
 
 from kukkiri.add_mosaic import add_mosaic
 from kukkiri.errors import FFmpegError, SourceTruncated
-from kukkiri.video_io import probe, upright
+from kukkiri.video_io import frame_rate_mode, probe, upright
 from kukkiri.video_io_sw import FfmpegFrameStore
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
@@ -62,7 +63,7 @@ def test_shorter_audio_does_not_cut_the_video(tmp_path):
 
 
 def test_variable_frame_rate_keeps_its_length(tmp_path):
-    src = make(tmp_path / "vfr.mp4", "-vf", "select='not(between(mod(n,20),5,9))'", "-vsync", "0", seconds=4)
+    src = make(tmp_path / "vfr.mp4", "-vf", "select='not(between(mod(n,20),5,9))'", *frame_rate_mode("ffmpeg", "passthrough"), seconds=4)
     n = add_mosaic(src, tmp_path / "o.mp4", Nothing())[1]
     assert 0 <= seconds(tmp_path / "o.mp4") - seconds(src) < 3 / 18 and n == probe(tmp_path / "o.mp4")["nb_frames"]
 
@@ -90,6 +91,61 @@ def test_unreadable_and_cut_files_raise(tmp_path):
     s.ffmpeg = "false"
     with pytest.raises(FFmpegError):
         list(s.iter_batches())
+
+
+def test_a_last_frame_the_container_cannot_deliver_is_not_a_damaged_source(tmp_path):
+    src = make(tmp_path / "a.mp4", "-c:v", "libx264", "-g", "10", "-movflags", "+faststart", audio=("-an",))
+    cut = tmp_path / "cut.mp4"
+    cut.write_bytes(src.read_bytes()[:-300])
+    assert probe(cut)["nb_frames"] == 50
+    assert sum(len(b) for b in FfmpegFrameStore(cut).iter_batches()) == 49
+
+
+@pytest.mark.parametrize("short", [200, 700, 1200])
+@pytest.mark.parametrize("seconds", [1, 2.4, 9, 14])
+def test_a_video_cut_a_little_short_is_not_a_damaged_source(tmp_path, short, seconds):
+    src = make(tmp_path / "a.mp4", "-c:v", "libx264", "-bf", "3", "-movflags", "+faststart", audio=("-an",), seconds=seconds)
+    cut = tmp_path / "cut.mp4"
+    cut.write_bytes(src.read_bytes()[:-short])
+    n = probe(cut)["nb_frames"]
+    assert n == round(seconds * 25)
+    assert n - 2 <= sum(len(b) for b in FfmpegFrameStore(cut).iter_batches()) < n
+
+
+def test_the_lost_last_frame_is_placed_when_the_end_alone_cannot_be_read(tmp_path, monkeypatch):
+    src = make(tmp_path / "a.mp4", "-c:v", "libx264", "-g", "10", "-movflags", "+faststart", audio=("-an",))
+    cut = tmp_path / "cut.mp4"
+    cut.write_bytes(src.read_bytes()[:-300])
+    run = subprocess.run
+
+    def no_part(cmd, *args, **kw):
+        r = run(cmd, *args, **kw)
+        if "-read_intervals" in cmd:
+            r.stdout = json.dumps({**json.loads(r.stdout), "frames": []})
+        return r
+
+    monkeypatch.setattr(subprocess, "run", no_part)
+    assert sum(len(b) for b in FfmpegFrameStore(cut).iter_batches()) == 49
+
+
+@pytest.mark.parametrize("seconds, lost", [(1, (12, 13)), (2, (24, 25)), (2.4, (28, 29)), (1, (19, 21)), (2, (42, 43))])
+def test_frames_lost_before_the_end_are_a_damaged_source(tmp_path, seconds, lost):
+    src = make(tmp_path / "a.mp4", "-c:v", "libx264", "-g", "10", "-bf", "0", "-movflags", "+faststart", audio=("-an",),
+               seconds=seconds)
+    packets = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pos,size", "-of",
+                              "json", str(src)], capture_output=True, text=True, check=True).stdout
+    packets = [(int(p["pos"]), int(p["size"])) for p in json.loads(packets)["packets"]]
+    n = round(seconds * 25)
+    assert len(packets) == n
+    d = bytearray(src.read_bytes())
+    for i in lost:
+        pos, size = packets[i]
+        d[pos:pos + size] = b"\xff" * size
+    bad = tmp_path / "bad.mp4"
+    bad.write_bytes(d)
+    with pytest.raises(SourceTruncated) as e:
+        list(FfmpegFrameStore(bad).iter_batches())
+    assert (e.value.decoded, e.value.expected) == (n - 2, n)
 
 
 def run(env, *args):

@@ -4,6 +4,7 @@ import gc
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -168,11 +169,28 @@ class _HostPark:
         torch._C._host_emptyCache()
 
 
+def _cast_fp16(name: str, t: torch.Tensor) -> torch.Tensor:
+    if t.dtype == torch.bfloat16 or (t.dtype == torch.float32 and not name.endswith(".weight_scale")):
+        return t.to(torch.float16)
+    return t
+
+
 def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False,
                     mapped: bool = False, fp16: bool = False) -> dict[str, torch.Tensor]:
     out, park = {}, _HostPark()
     with open(path, "rb") as f:
         header, _, base = _header(f)
+        gpu = [b - a for n, i in header.items() for a, b in [i["data_offsets"]] if b > a and not on_host(n)]
+        pinned = (device.type == "cuda" and bool(gpu) and not mapped and len(gpu) == sum(b > a for i in header.values()
+                  for a, b in [i["data_offsets"]]) and 2 * max(gpu or [0]) <= _pin_budget())
+        if pinned:
+            try:
+                bufs = [torch.empty(max(gpu), dtype=torch.uint8, pin_memory=True) for _ in range(2)]
+            except RuntimeError:
+                pinned = False
+        if pinned:
+            done: list = [None, None]
+            copier, k = torch.cuda.Stream(device), 0
         view = None
         if mapped:
             import mmap
@@ -188,16 +206,46 @@ def _read_to_device(path: Path, device: torch.device, on_host=lambda name: False
                 out[name] = t.reshape(info["shape"])
                 continue
             f.seek(base + a)
-            buf = bytearray(f.read(b - a))
+            if pinned and b > a and not on_host(name):
+                i, k = k % 2, k + 1
+                if done[i] is not None:
+                    done[i].synchronize()
+                mv, got = memoryview(bufs[i].numpy())[: b - a], 0
+                while got < b - a:
+                    n = f.readinto(mv[got:])
+                    if not n:
+                        raise ValueError(f"{path.name} is incomplete (it ends inside {name}): download it again")
+                    got += n
+                raw_dtype = _DTYPES[info["dtype"]]
+                dst = torch.empty(info["shape"], dtype=raw_dtype, device=device)
+                copier.wait_stream(torch.cuda.current_stream(device))
+                with torch.cuda.stream(copier):
+                    dst.copy_(bufs[i][: b - a].view(raw_dtype).view(info["shape"]), non_blocking=True)
+                    if fp16:
+                        cast = _cast_fp16(name, dst)
+                        if cast is not dst:
+                            dst.record_stream(copier)
+                            dst = cast
+                    done[i] = torch.cuda.Event()
+                    done[i].record(copier)
+                dst.record_stream(copier)
+                out[name] = dst
+                continue
+            buf = bytearray(view[base + a:base + b]) if view is not None else bytearray(f.read(b - a))
             t = torch.frombuffer(buf, dtype=_DTYPES[info["dtype"]]) if b > a else torch.empty(0, dtype=_DTYPES[info["dtype"]])
             t = t.reshape(info["shape"])
-            if fp16 and (t.dtype == torch.bfloat16 or (t.dtype == torch.float32 and not name.endswith(".weight_scale"))):
-                t = t.to(torch.float16)
+            if fp16:
+                t = _cast_fp16(name, t)
             if not on_host(name):
                 out[name] = t.to(device)
             else:
                 out[name] = t if view is not None else park(t)
             del buf, t
+    if pinned:
+        mv = None
+        del bufs
+        copier.synchronize()
+        torch._C._host_emptyCache()
     park.release()
     return out
 
@@ -300,7 +348,7 @@ def _stream_blocks(blocks: torch.nn.ModuleList, keep: int, device: torch.device)
 
 def _merge_adapter(state: dict, adapter: Path, extra: float, device: torch.device, unmerged: dict | None = None) -> None:
     if not Path(adapter).is_file():
-        raise RuntimeError(f"the kiyo-ltx adapter is missing ({adapter}); it downloads with --ltx-strength")
+        raise RuntimeError(f"the kiyo-ltx adapter is missing ({adapter}); it downloads with the model or --ltx-strength")
     done = 0
     with open(adapter, "rb") as f:
         table, _, base = _header(f)
@@ -360,7 +408,17 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
         parts = name.removeprefix(PREFIX).split(".")
         return keep is not None and parts[0] == "transformer_blocks" and int(parts[1]) >= keep
 
-    state = {k.removeprefix(PREFIX): v for k, v in _read_to_device(path, device, on_host, mapped, fp16=fp16).items()}
+    if keep is None and not mapped and device.type == "cuda" and sys.platform != "win32":
+        from safetensors.torch import load_file
+
+        loaded = load_file(str(path), device=str(device))
+    else:
+        loaded = _read_to_device(path, device, on_host, mapped, fp16=fp16)
+    state = {}
+    for k in list(loaded):
+        v = loaded.pop(k)
+        state[k.removeprefix(PREFIX)] = _cast_fp16(k, v) if fp16 else v
+    del loaded
     unmerged: dict = {}
     if adapter is not None:
         _merge_adapter(state, adapter[0], adapter[1], device, unmerged if mapped else None)
@@ -499,6 +557,17 @@ def _kitchen_attention(module: torch.nn.Module) -> bool:
     return True
 
 
+VAE_TILE_FRAMES, VAE_TILE_OVERLAP = 40, 16
+
+
+def _vae_tiles():
+    if os.environ.get("KUKKIRI_LTX_VAE_TILES") != "1":
+        return None
+    from ltx_core.tiling import DimensionSizeConfig, TileSizeConfig
+
+    return TileSizeConfig(frames=DimensionSizeConfig(tile_size=VAE_TILE_FRAMES, overlap=VAE_TILE_OVERLAP))
+
+
 def pad_len(n: int) -> int:
     return 8 * -(-(n - 1) // 8) + 1
 
@@ -508,18 +577,19 @@ class LtxRestorer:
 
     def __init__(self, weights_dir: str | Path, device: str = "cuda", compile: bool = True,
                  resident_blocks: int | None = None, strength: float = 1.0, adapter: Path | None = None,
-                 map_blocks: bool = False) -> None:
+                 map_blocks: bool = False, version: str | None = None) -> None:
         from ltx_core.model.video_vae.memory_efficient_decode import disable_memory_efficient_decode
         from ltx_pipelines.utils.blocks import ImageConditioner, VideoDecoder
 
-        from kukkiri.weights import ltx_paths
+        from kukkiri.weights import adapter_extra, lora_path, ltx_paths
 
-        tr, vae, prompt = ltx_paths(Path(weights_dir))
+        tr, vae, prompt = ltx_paths(Path(weights_dir), version)
+        extra = adapter_extra(version, strength)
         from kukkiri import health
 
         health.pinned.update(bytes=0, refused="")
         self.weights_dir, self.compiled, self.resident_blocks = weights_dir, compile, resident_blocks
-        self.strength, self.adapter, self.map_blocks = strength, adapter, map_blocks
+        self.strength, self.adapter, self.map_blocks, self.version = strength, adapter, map_blocks, version
         self.device = torch.device(device)
         older = torch.cuda.get_device_capability(self.device)[0] < 8
         use_fp16 = torch.cuda.get_device_capability(self.device) < (7, 5) and os.environ.get("KUKKIRI_LTX_BF16") != "1"
@@ -527,8 +597,11 @@ class LtxRestorer:
         self.vae_dtype = torch.float16 if older else self.dtype
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
-            self.model = _load_transformer(tr, self.device, resident_blocks,
-                                           (adapter, strength - 1.0) if strength != 1.0 else None, map_blocks, fp16=use_fp16)
+            self.model = _load_transformer(
+                tr, self.device, resident_blocks,
+                (adapter or lora_path(weights_dir, version), extra) if extra else None,
+                map_blocks, **({"fp16": True} if use_fp16 else {}),
+            )
         except MemoryError as e:
             raise MemoryError("kiyo-ltx ran out of system memory: on this GPU it keeps part of the model in RAM (up to about "
                               "12 GB). Close other programs, or use kiyo-v4") from e
@@ -594,7 +667,7 @@ class LtxRestorer:
             torch.cuda.empty_cache()
             torch._C._host_emptyCache()
             self.__init__(self.weights_dir, str(self.device), compile=False, resident_blocks=self.resident_blocks,
-                          strength=self.strength, adapter=self.adapter, map_blocks=self.map_blocks)
+                          strength=self.strength, adapter=self.adapter, map_blocks=self.map_blocks, version=self.version)
             self._warming = True
             self._warm_clips(n_frames)
         torch.cuda.synchronize()
@@ -616,6 +689,13 @@ class LtxRestorer:
 
         token = None if getattr(self, "_warming", False) else limits.begin()
         try:
+            try:
+                return self._restore_canvas(crops, lead)
+            except torch.OutOfMemoryError:
+                pass
+            gc.collect()
+            torch.cuda.empty_cache()
+            logger.warning("kiyo-ltx: a clip ran out of GPU memory; cache cleared, trying it once more")
             return self._restore_canvas(crops, lead)
         finally:
             limits.end(token)
@@ -649,7 +729,8 @@ class LtxRestorer:
         if m > n:
             x = torch.cat([x, x[-1:].expand(m - n, -1, -1, -1)])
         video = (x.permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
-        ref = self.encoder(video).to(self.dtype)
+        tiles = _vae_tiles() if m > VAE_TILE_FRAMES + 1 else None
+        ref = (self.encoder(video) if tiles is None else self.encoder.tiled_encode(video, tiles)).to(self.dtype)
         conds = [VideoConditionByReferenceLatent(ref)]
         if lead is not None:
             y = lead if isinstance(lead, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(lead))
@@ -679,11 +760,15 @@ class LtxRestorer:
             res, _ = SimpleDenoiser()(self.model, state, None, sigmas.to(self.device), i, self.context, None)
             state = _step_state(state, res.denoised, EulerDiffusionStep(), sigmas, i)
         out = tools.unpatchify(tools.clear_conditioning(state)).latent
+        if not torch.isfinite(out).all():
+            raise RuntimeError("kiyo-ltx produced invalid values (NaN): please report this with the log")
         if self.resident_blocks is not None:
             del state, res, spec
             self._drain()
             torch.cuda.empty_cache()
-        frames = torch.cat(list(self.decoder.decode_video(out.to(self.vae_dtype), None, g)))
+        frames = torch.cat(list(self.decoder.decode_video(out.to(self.vae_dtype), tiles, g)))
+        if not torch.isfinite(frames[:n]).all():
+            raise RuntimeError("kiyo-ltx produced invalid values (NaN): please report this with the log")
         out = (frames[:n].float().clamp(0, 1) * 255 + 0.5).to(torch.uint8).flip(-1)
         self._drain()
         out = out.cpu().numpy()

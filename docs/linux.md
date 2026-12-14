@@ -2,11 +2,11 @@
 
 ## Requirements
 
-- An NVIDIA GTX 16-series / RTX 20-series or newer GPU, with driver 580 or newer
+- An NVIDIA Tesla V100 (Volta compute capability 7.0+) or GTX 16-series / RTX 20-series / newer GPU, with driver 580 or newer
 - Python 3.12 or newer with its `venv` module, and `ffmpeg` on the `PATH` (Debian/Ubuntu: `sudo apt install python3-venv
   ffmpeg`; Docker includes both)
 - At least 12 GB of free disk space to install (kukkiri and its packages take about 10 GB), plus the models (about
-  450 MB for kiyo-v4, 15 GB for kiyo-ltx) and room for the restored videos
+  450 MB for kiyo-v4, about 17 GB for kiyo-ltx) and room for the restored videos
 - For kiyo-ltx: a C compiler and Python's headers make it faster (`sudo apt install build-essential python3-dev`)
 
 ## Install

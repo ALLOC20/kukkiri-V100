@@ -12,4 +12,6 @@ def fingerprint(root: Path) -> str:
 
 
 if __name__ == "__main__":
+    import sys
+
     print(fingerprint(Path(__file__).resolve().parents[1]))

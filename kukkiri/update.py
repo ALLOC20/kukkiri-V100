@@ -106,8 +106,9 @@ def parse(api: dict) -> Release | None:
     if not re.fullmatch(r"v?\d+\.\d+\.\d+", tag):
         return None
     v = tag.lstrip("v")
+    setup = f"kukkiri-setup-{v}"
     rel = Release(v, str(api.get("body") or ""), str(api.get("html_url") or ""),
-                  setup_url=f"{hf_hub()}/{HF_REPO}/resolve/main/windows/kukkiri-setup-{v}.exe")
+                  setup_url=f"{hf_hub()}/{HF_REPO}/resolve/main/windows/{setup}.exe")
     for a in api.get("assets") or []:
         name, digest = str(a.get("name") or ""), str(a.get("digest") or "")
         sha = digest[len("sha256:"):] if digest.startswith("sha256:") else None
@@ -115,7 +116,7 @@ def parse(api: dict) -> Release | None:
             rel.wheel_url, rel.wheel_sha256 = a.get("browser_download_url"), sha
         elif (m := _RUNTIME_ASSET.match(name)) and m["v"] == v:
             rel.runtime = m["fp"]
-        elif name == f"kukkiri-setup-{v}.sha256":
+        elif name == f"{setup}.sha256":
             rel.setup_sha256 = a.get("browser_download_url")
     return rel
 
@@ -128,6 +129,14 @@ def newer(version: str, installed: str) -> bool:
         return parts(version) > parts(installed)
     except ValueError:
         return False
+
+
+TEST_BUILD = "test-build.txt"
+
+
+def test_build() -> bool:
+    app = install_dir()
+    return app is not None and (app / TEST_BUILD).exists()
 
 
 def install_dir() -> Path | None:
