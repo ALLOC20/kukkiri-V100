@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.9
+
+### Improvements
+
+- VR with kiyo-ltx now runs on GPUs with 16 GB instead of 32. VR above 4K then uses more system memory and is a little slower. kiyo-v4 does the same, so 8K VR no longer runs out of GPU memory on 24 GB cards
+
+### Fixes
+
+- Detector files copied into the weights folder by hand are kept as they are on first use, instead of being rebuilt (which could crash on Windows)
+
 ## 0.19.8
 
 ### Improvements

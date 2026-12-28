@@ -31,7 +31,7 @@ kukkiri restore input.mp4 --model kiyo-ltx-v1.2
 After that, a 10-second 1080p clip takes about 45 seconds on a high-end GPU, including loading the model.
 
 Videos above 30 fps are restored at 30 fps by default (59.94 becomes 29.97), which halves the work; `--keep-fps` keeps
-the full frame rate at about twice the time. VR with kiyo-ltx needs a GPU with 32 GB ([VR](vr.md)).
+the full frame rate at about twice the time. VR with kiyo-ltx needs a GPU with 16 GB ([VR](vr.md)).
 
 `--ltx-strength` (default 1.0, recommended 0.7 to 1.2; **kiyo-ltx strength** in the app) sets how strongly the restoration
 training applies. Lower values invent less detail but restore less firmly.
