@@ -50,8 +50,11 @@ def plan(src: Path, n_parts: int, fps: float, n_frames: int, cut_tv: float, stri
          scale_to: tuple[int, int] | None = None) -> list[tuple[int, int]]:
     bounds = [0]
     for k in range(1, n_parts):
-        cut = find_cut(src, round(n_frames * k / n_parts), fps, n_frames, cut_tv, stride, scale_to)
-        if cut is not None and cut > bounds[-1]:
+        target = round(n_frames * k / n_parts)
+        cut = find_cut(src, target, fps, n_frames, cut_tv, stride, scale_to)
+        if cut is None:
+            cut = -(-target // stride) * stride
+        if bounds[-1] < cut < n_frames:
             bounds.append(cut)
     bounds.append(n_frames)
     return list(zip(bounds, bounds[1:]))
@@ -444,13 +447,15 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
                         subtitles=subtitles, live_dir=live_dir, **({"original": original} if original else {}))
     height, width = int(info.get("height") or 0), int(info.get("width") or 0)
     scale_to = None if cfg.vr else _output_size(height, width, cfg.max_pixels)
+    n_parts = max(len(gpus), round(n_src / fps / 60 / part_minutes))
     if meta is None:
-        n_parts = max(len(gpus), round(n_src / fps / 60 / part_minutes))
         bounds = plan(readable, n_parts, fps, n_src, cfg.cut_tv, stride, scale_to)
         meta = {"identity": ident, "readable": str(readable), "parts": [list(b) for b in bounds],
                 "repaired": repaired is not None}
     elif meta["readable"] != str(readable):
         meta["readable"] = str(readable)
+    if len(meta["parts"]) == 1 < n_parts and not (job / "part000.json").exists():
+        meta["parts"] = [list(b) for b in plan(readable, n_parts, fps, n_src, cfg.cut_tv, stride, scale_to)]
     meta["cap_source"] = str((job / "section.mp4").resolve()) if section is not None else str(given.resolve())
     meta["fps"], meta["stride"] = fps, stride
     _write_json(meta_path, meta)

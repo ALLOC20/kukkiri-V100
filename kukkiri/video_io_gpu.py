@@ -125,7 +125,7 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only
     from kukkiri import device
 
     if audio_ok and not field and device.rocm():
-        return Path(video)
+        container_ok = video_ok = True
     if container_ok and video_ok and audio_ok:
         lead = _unshown_lead(video) if "mov" in j.get("format", {}).get("format_name", "") else 0
         if lead <= 1:

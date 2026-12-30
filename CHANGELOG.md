@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.20.0
+
+### Improvements
+
+- Train a kiyo-ltx LoRA of your own: the scripts in [training/](training) take your own clip pairs and a short config, run on a GPU with 24 GB, score each checkpoint on pairs you keep aside, and export a custom model that kukkiri restores with (`--model <folder>`, or "+ Custom…" in the app's model list)
+
+### Fixes
+
+- A long video with few or no scene changes (one-shot VR, for example) is now restored in parts too, so a stopped restore carries on from the last finished part instead of starting over. A restore stopped in its only part with an earlier version is planned in parts when it is run again ([#115](https://github.com/treehog2/kukkiri/issues/115))
+- On AMD GPUs, a video cut without re-encoding is converted before the restore, as on NVIDIA, instead of failing at the end and being restored a second time from a repaired copy ([#110](https://github.com/treehog2/kukkiri/issues/110))
+
 ## 0.19.9
 
 ### Improvements
