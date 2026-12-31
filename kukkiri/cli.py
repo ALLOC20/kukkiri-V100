@@ -12,7 +12,7 @@ from pathlib import Path
 from kukkiri.device import Device, env_problem, half_broken, pick
 from kukkiri.errors import Explained, FFmpegError, NotEnoughDisk
 from kukkiri.tools import tool
-from kukkiri.weights import MODELS
+from kukkiri.weights import DEFAULT_DETECTOR, DETECTOR_NAMES, MODELS
 
 
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".wmv", ".ts", ".m2ts", ".mpg", ".mpeg", ".m4v", ".webm", ".flv"}
@@ -22,7 +22,9 @@ RESTORE_SENSITIVITY = {**SENSITIVITY, "high": 0.8}
 QUALITY = {"same": 1.0, "smaller": 0.7, "higher": 1.5}
 ADD_MOSAIC_THRESHOLD = 0.25
 LTX_MIN_VRAM_GB = 7.5
-LTX_VR_MIN_VRAM_GB = 30
+LTX_SMALL_MIN_VRAM_GB = 5.5
+LTX_VR_MIN_GPU_GB = 16
+LTX_VR_MIN_VRAM_GB = 15
 OUTPUT_TAG = ".kukkiri"
 
 
@@ -99,7 +101,7 @@ def _windows_nvidia_adapters() -> list[tuple[str, float]] | None:
     return found
 
 
-_NOT_SHOWN = {"input", "output", "model", "weights", "ffmpeg", "verbose", "cmd"}
+_NOT_SHOWN = {"input", "output", "model", "weights", "ffmpeg", "verbose", "cmd", "live"}
 
 
 def _options(args) -> str:
@@ -175,8 +177,55 @@ def _package_versions() -> str:
     return "packages " + " ".join(out)
 
 
+APP_DEFAULT_MODEL = "kiyo-ltx-v1.2"
+
+
+def default_model(vr: bool, gb: float, models: list[str] = MODELS) -> str:
+    return APP_DEFAULT_MODEL if not vr and APP_DEFAULT_MODEL in models and gb >= LTX_MIN_VRAM_GB else models[0]
+
+
+def _custom_model(args):
+    from kukkiri import custom
+    from kukkiri.device import nvidia
+
+    if not Path(args.model).is_dir():
+        raise ValueError(f"unknown model {args.model!r}: choose one of {', '.join(MODELS)}, or give the folder of a custom model")
+    try:
+        found = custom.find(args.model)
+    except custom.Unfit as e:
+        raise ValueError(f"{args.model}: {e}") from None
+    if found.lora is not None:
+        return found, custom.lora_model()
+    import torch
+
+    gb = torch.cuda.get_device_properties(0).total_memory / 2**30 if nvidia() else 0.0
+    return found, default_model(bool(getattr(args, "vr", None)), gb)
+
+
+def _custom_check_command(args) -> int:
+    import json
+
+    from kukkiri import custom
+    from kukkiri.weights import default_dir, version_of
+
+    try:
+        found, version = custom.find(args.folder), version_of(args.model)
+        custom.check(found, Path(args.weights) if args.weights else default_dir(version), version)
+    except custom.Unfit as e:
+        print(json.dumps({"error": e.key, "args": e.fields}))
+        return 1
+    print(json.dumps({"detector": found.detector and found.detector.name, "lora": found.lora and found.lora.name}))
+    return 0
+
+
+def ltx_min_vram_gb() -> float:
+    import torch
+
+    return LTX_MIN_VRAM_GB if torch.cuda.get_device_capability(0)[0] < 8 else LTX_SMALL_MIN_VRAM_GB
+
+
 def _ltx_mode_line(src: Path, cfg) -> str:
-    from kukkiri.remaster import _above_1080p, _ltx_resident_blocks, _ltx_staged
+    from kukkiri.remaster import _above_1080p, _ltx_map_blocks, _ltx_resident_blocks, _ltx_low_memory, _ltx_staged
     from kukkiri.video_io import probe
 
     try:
@@ -184,7 +233,8 @@ def _ltx_mode_line(src: Path, cfg) -> str:
     except Exception:
         big = False
     if _ltx_staged(big):
-        return "kiyo-ltx in passes (detect, LTX, then kiyo)"
+        return ("kiyo-ltx in passes (detect, LTX, then kiyo)" + (", model blocks read from the model file" if _ltx_map_blocks() else "")
+                + (", in smaller steps for a 6 GB GPU" if _ltx_low_memory() else ""))
     keep = _ltx_resident_blocks()
     return "kiyo-ltx in one pass, " + ("the whole model on the GPU" if keep is None else
                                        f"{keep} of 48 model blocks on the GPU, the rest streamed from RAM")
@@ -266,11 +316,16 @@ def _restore(args) -> int:
         return 1
     from kukkiri.weights import default_dir, download, missing, version_of
 
+    found = None
     try:
         version = version_of(args.model)
-    except ValueError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+    except ValueError:
+        try:
+            found, model = _custom_model(args)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        version = version_of(model)
     args.model = f"kiyo-{version}"
     from kukkiri.weights import is_ltx
 
@@ -278,21 +333,27 @@ def _restore(args) -> int:
         print(f"error: {'VR' if getattr(args, 'vr', None) else args.model} needs an NVIDIA GPU for now; use {MODELS[0]} "
               "without --vr on this machine", file=sys.stderr)
         return 1
-    if is_ltx(version):
+    if is_ltx(version) and pick() is Device.CUDA:
         import torch
 
         gb = torch.cuda.get_device_properties(0).total_memory / 2**30
-        if gb < LTX_MIN_VRAM_GB:
-            print(f"error: {args.model} needs a GPU with at least {LTX_MIN_VRAM_GB} GB of memory ({torch.cuda.get_device_name()}"
+        if gb < ltx_min_vram_gb():
+            print(f"error: {args.model} needs a GPU with at least {ltx_min_vram_gb()} GB of memory ({torch.cuda.get_device_name()}"
                   f" has {gb:.0f} GB); use {MODELS[0]} instead", file=sys.stderr)
             return 1
         if getattr(args, "vr", None) and gb < LTX_VR_MIN_VRAM_GB:
-            print(f"error: VR with {args.model} needs a GPU with at least {LTX_VR_MIN_VRAM_GB} GB of memory "
-                  f"({torch.cuda.get_device_name()} has {gb:.0f} GB: two 4K eyes do not fit next to the model yet); "
+            print(f"error: VR with {args.model} needs a GPU with at least {LTX_VR_MIN_GPU_GB} GB of memory "
+                  f"({torch.cuda.get_device_name()} has {gb:.0f} GB); "
                   f"restore VR with {MODELS[0]} instead", file=sys.stderr)
             return 1
     if args.full_frame and (not is_ltx(version) or getattr(args, "vr", None)):
         print("error: --full-frame needs a kiyo-ltx model, and does not work with --vr", file=sys.stderr)
+        return 1
+    if _live_problem(args):
+        print(f"error: {_live_problem(args)}", file=sys.stderr)
+        return 1
+    if _patch_problem(args):
+        print(f"error: {_patch_problem(args)}", file=sys.stderr)
         return 1
     if getattr(args, "low_ram", False):
         os.environ["KUKKIRI_LOW_RAM"] = "1"
@@ -313,6 +374,14 @@ def _restore(args) -> int:
 
     sweep_stale_work()
     weights = Path(args.weights) if args.weights else default_dir(version)
+    if found is not None:
+        from kukkiri import custom
+
+        try:
+            custom.check(found, weights, version)
+        except custom.Unfit as e:
+            print(f"error: {found.folder}: {e}", file=sys.stderr)
+            return 1
     if missing(weights, version):
         print(f"getting the {args.model} model weights ready in {weights}", file=sys.stderr)
         try:
@@ -321,6 +390,21 @@ def _restore(args) -> int:
             print(f"error: could not download the weights: {e}", file=sys.stderr)
             return 1
     args.weights = str(weights)
+    if found is not None:
+        from kukkiri.weights import file_id
+
+        try:
+            custom.check(found, weights, version)
+        except custom.Unfit as e:
+            print(f"error: {found.folder}: {e}", file=sys.stderr)
+            return 1
+        args.custom_lora, args.custom_detector = (p and str(p) for p in (found.lora, found.detector))
+        if found.detector is not None and getattr(args, "vr", None):
+            print("note: VR finds mosaics with its own detector; the custom detector is not used", file=sys.stderr)
+            args.custom_detector = None
+        files = [f"{'LoRA' if p == args.custom_lora else 'detector'} {Path(p).name} ({file_id(p) if p == args.custom_lora else custom.detector_digest(p)[:8]})" for p in (args.custom_lora, args.custom_detector) if p]
+        print(f"custom model {found.folder.name}: restoring with {args.model}" + "".join(f", {f}" for f in files)
+              + (" in place of its own" if files else ""), file=sys.stderr)
     strength = getattr(args, "ltx_strength", None)
     if strength not in (None, 1.0) and not is_ltx(version):
         print(f"note: --ltx-strength applies to kiyo-ltx only; ignored with {args.model}", file=sys.stderr)
@@ -419,6 +503,81 @@ def _subtitle_source(src: Path, dst: Path, section: bool = False) -> Path | None
     return src if left < len(codecs) else None
 
 
+def _live_problem(args) -> str | None:
+    if not getattr(args, "live", None):
+        return None
+    if len(args.input) != 1 or Path(args.input[0]).is_dir():
+        return "--live takes one video: its folder holds one live stream"
+    if Path(args.live).is_file():
+        return f"--live {args.live}: that is a file, not a folder"
+    return None
+
+
+def _patch_problem(args) -> str | None:
+    if not getattr(args, "patch", False):
+        return None
+    no = [flag for flag, on in (("--start / --duration", args.start or args.duration), ("--vr", getattr(args, "vr", None)),
+                                ("--full-frame", args.full_frame), ("--gpus", getattr(args, "gpus", None)),
+                                ("--max-1080p", args.max_1080p)) if on]
+    return f"--patch does not work with {', '.join(no)} yet" if no else None
+
+
+def _made_with(meta: dict) -> str:
+    from kukkiri.mux import settings_text
+
+    return "made with " + settings_text(meta)
+
+
+def _patch_info(file: Path) -> int:
+    from kukkiri import patch
+
+    if not file.is_file():
+        print(f"error: {file} was not found", file=sys.stderr)
+        return 1
+    try:
+        meta = patch.read_patch(file)[0]
+    except (Explained, FFmpegError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    src = meta.get("source") or {}
+    print(_made_with(meta) + f" (kukkiri {meta.get('kukkiri', '?')})")
+    print(f"for the original: {src.get('width')}x{src.get('height')}, {src.get('fps')} fps, {src.get('frames')} frames, "
+          f"{src.get('duration')} s, {(src.get('size') or 0) / 1e6:.0f} MB")
+    return 0
+
+
+def _apply(args) -> int:
+    import time
+
+    from kukkiri import patch
+
+    if args.info:
+        return _patch_info(Path(args.patch or args.original))
+    if not args.patch:
+        print("error: give the original video and the patch file (or --info and a patch file)", file=sys.stderr)
+        return 1
+    original, file = Path(args.original), Path(args.patch)
+    dst = Path(args.output) if args.output else patch.applied_path(file)
+    for path in (original, file):
+        if not path.is_file():
+            print(f"error: {path} was not found", file=sys.stderr)
+            return 1
+    if dst.exists() and (not args.output or dst.resolve() in (original.resolve(), file.resolve())):
+        print(f"error: {dst} already exists: name the output with -o", file=sys.stderr)
+        return 1
+    t0 = time.time()
+    try:
+        print(_made_with(patch.read_patch(file)[0]), file=sys.stderr)
+        n = patch.apply(original, file, dst, ffmpeg=args.ffmpeg, subtitles=_subtitle_source(original, dst),
+                        progress=lambda k, n: k % 30 == 0 and print(f"\rapply: {100 * k / n:5.1f}%   ", end="",
+                                                                    file=sys.stderr, flush=True))
+    except (Explained, FFmpegError, OSError) as e:
+        print(f"\nerror: {e}", file=sys.stderr)
+        return 1
+    print(f"\ndone: {dst} ({n} frames, {time.time() - t0:.0f} s)", file=sys.stderr)
+    return 0
+
+
 def _tag(args) -> str:
     if args.cmd == "add-mosaic":
         return f"{OUTPUT_TAG}-mosaic"
@@ -482,6 +641,8 @@ def _scan_keyframes_subproc(src: Path, ckpt: Path, ffmpeg: str, size: str):
 
 
 def _restore_one(src: Path, dst: Path, args) -> int:
+    import time
+
     from kukkiri.errors import AlreadyRemasteredError, NotRemasterableError
     from kukkiri.remaster import remaster
     from kukkiri.video_io import cut_section
@@ -493,8 +654,22 @@ def _restore_one(src: Path, dst: Path, args) -> int:
             start, duration = _seconds(args.start or "0"), _seconds(args.duration) if args.duration else None
             until = f"+ {args.duration}" if args.duration else "to the end"
             print(f"cutting {args.start or '0'} {until}", file=sys.stderr)
-            section = cut_section(src, Path(tmp) / "section.mp4", start, duration, ffmpeg=args.ffmpeg)
-            return _run_remaster(remaster, section, dst, weights, args, original=src, section=(start, duration))
+            began = time.monotonic()
+
+            def progress(done: float) -> None:
+                left = (time.monotonic() - began) * (1 - done) / done / 60 if done else 0
+                eta = f", {left:.1f} min left" if left >= 0.1 else ""
+                print(f"\rcut: {done * 100:5.1f}%{eta}   ", end="", file=sys.stderr, flush=True)
+
+            section, begins = cut_section(src, Path(tmp) / "section.mp4", start, duration, ffmpeg=args.ffmpeg,
+                                          progress=progress)
+            print(file=sys.stderr)
+            if start - begins > 0.05:
+                at = round(begins, 1)
+                clock = f"{int(at // 3600)}:{int(at // 60 % 60):02d}" if at >= 3600 else f"{int(at // 60)}"
+                print(f"the section starts at {clock}:{at % 60:04.1f}, the keyframe before {args.start}", file=sys.stderr)
+                duration = round(duration + start - begins, 3) if duration else None
+            return _run_remaster(remaster, section, dst, weights, args, original=src, section=(begins, duration))
     if not args.skip_check and not args.full_frame:
         from kukkiri.weights import detector_size, version_of
 
@@ -535,12 +710,12 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                                                           if section else ""), file=sys.stderr)
 
     recent = {}
+    first = []
 
     def progress(ev):
         from kukkiri.split import ETA_WINDOW_S
 
-        this_pass = " in this pass" if ev.stage in ("detect", "ltx") else ""
-        eta = f", {ev.eta_s / 60:.1f} min left{this_pass}" if (ev.eta_s or 0) > 0 else ""
+        eta = f", {ev.eta_s / 60:.1f} min left" if (ev.eta_s or 0) > 0 else ""
         now, seen = time.monotonic(), recent.setdefault(ev.stage, [])
         if seen and ev.frames_done < seen[-1][1]:
             seen.clear()
@@ -549,6 +724,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
             seen.pop(0)
         dt = now - seen[0][0]
         fps = f", {(ev.frames_done - seen[0][1]) / dt:.0f} fps" if ev.stage == "remaster" and dt > 2 else ""
+        if ev.stage != "preparing" and not first:
+            first.append(now)
         print(f"\r{ev.stage}: {ev.pct:5.1f}%{eta}{fps}   ", end="", file=sys.stderr, flush=True)
 
     from kukkiri.remaster import RemasterConfig
@@ -562,10 +739,12 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     cfg = RemasterConfig(detector_size=detector_size(version),
                          max_pixels=1920 * 1088 if args.max_1080p or small else None,
                          threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
+                         sensitivity=args.sensitivity,
                          ltx=is_ltx(version), version=version, max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
                          bitrate_factor=QUALITY[getattr(args, "quality", "same")], bitrate=getattr(args, "bitrate", None),
                          ltx_strength=1.0 if getattr(args, "ltx_strength", None) is None else args.ltx_strength,
+                         custom_lora=getattr(args, "custom_lora", None), custom_detector=getattr(args, "custom_detector", None),
                          ltx_min_size=getattr(args, "ltx_min_size", LTX_MIN_SIZE_PCT) / 100)
     cfg = _fit_codec(Path(src), cfg)
     if cfg.ltx and not cfg.full_frame and pick() is Device.CUDA:
@@ -579,7 +758,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
         from kukkiri.split import remaster_split
 
         _free_previous_models()
-        minutes = float(os.environ.get("KUKKIRI_SPLIT_MINUTES", SPLIT_PART_MIN))
+        minutes = PASSES_PART_MIN if _ltx_in_passes(src, cfg) else SPLIT_PART_MIN
+        minutes = float(os.environ.get("KUKKIRI_SPLIT_MINUTES", minutes))
         remaster = partial(remaster_split, gpus=gpus, part_minutes=minutes, original=original, section=section,
                            restart=getattr(args, "restart", False))
     from kukkiri.mux import partial_path
@@ -587,9 +767,21 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     subtitles = _subtitle_source(Path(original or src), Path(dst), section=bool(section))
     print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
     _RAN[0] = True
+    extra = {}
+    if getattr(args, "live", None):
+        extra["live_dir"] = Path(args.live)
+        print(f"live stream: {extra['live_dir'] / 'index.m3u8'} (HLS), from the first seconds restored", file=sys.stderr)
+    if getattr(args, "patch", False):
+        from kukkiri.patch import patch_path
+
+        extra["patch"] = patch_path(Path(dst))
+        if extra["patch"].resolve() in (Path(original or src).resolve(), Path(dst).resolve()):
+            raise Explained(f"the patch file would be written over {extra['patch'].name}, the video itself: give the output "
+                            "another name (-o)")
+    started = time.monotonic()
     try:
         r = remaster(src, dst, weights, config=cfg, threshold=args.threshold, ffmpeg=args.ffmpeg, progress=progress,
-                     subtitles=subtitles)
+                     subtitles=subtitles, **extra)
     except BaseException as e:
         from kukkiri.split import JobBusy
 
@@ -606,12 +798,24 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
             print("\n" + "".join(traceback.format_exception(e))[-4000:], file=sys.stderr)
             raise Explained(why) from e
         raise
+    if first and r.frames and not cfg.full_frame and not cfg.vr and len(gpus or []) < 2:
+        from kukkiri import estimate
+        from kukkiri.video_io import probe
+
+        try:
+            estimate.record(f"kiyo-{version}", estimate.staged(probe(src), cfg), estimate.gpu_name(), first[0] - started,
+                            (time.monotonic() - first[0]) / r.frames)
+        except Exception:
+            pass
     from kukkiri.remaster import face_note
 
     note = face_note(getattr(r, "face_tracks", None), r.fps, section[0] if section else 0.0)
     if note:
         print(note, file=sys.stderr)
     print(f"\ndone: {r.output} ({r.frames_touched} of {r.frames} frames restored, {r.total_s:.0f} s)", file=sys.stderr)
+    if getattr(r, "patch", ""):
+        print(f"patch: {r.patch} ({Path(r.patch).stat().st_size / 1e6:.1f} MB): with the same original video, "
+              "`kukkiri apply <original> <patch>` rebuilds the restored one without a GPU", file=sys.stderr)
     if not r.frames_touched:
         print("no mosaics found, so the video is unchanged. If it has one, try --sensitivity high, or --full-frame "
               "(kiyo-ltx only; redraws the whole picture, needs a high-VRAM GPU)", file=sys.stderr)
@@ -624,6 +828,15 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
 
 SPLIT_PART_MIN = 10
 SPLIT_FROM_MIN = 15
+PASSES_PART_MIN = 30
+PASSES_FROM_MIN = 45
+
+
+def _ltx_in_passes(src: Path, cfg) -> bool:
+    from kukkiri.remaster import _above_1080p, _ltx_staged
+    from kukkiri.video_io import probe
+
+    return cfg.ltx and _ltx_staged(_above_1080p(probe(src), cfg))
 
 
 def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
@@ -632,6 +845,8 @@ def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
     spec = getattr(args, "gpus", None)
     if spec:
         return _parse_gpus(spec)
+    if getattr(args, "patch", False):
+        return None
     from kukkiri.device import nv_video
 
     if os.environ.get("KUKKIRI_SPLIT") == "0" or not nv_video():
@@ -639,14 +854,14 @@ def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
     from kukkiri.video_io import probe
 
     info = probe(src)
-    if cfg.ltx:
-        from kukkiri.remaster import _above_1080p, _ltx_staged
-
-        if _ltx_staged(_above_1080p(info, cfg)):
-            return None
+    passes = _ltx_in_passes(src, cfg)
+    if passes and cfg.full_frame:
+        return None
     if job_dir(dst).exists() and not getattr(args, "restart", False):
         return [args.gpu]
-    return [args.gpu] if float(info.get("duration") or 0) >= SPLIT_FROM_MIN * 60 else None
+    if passes and os.environ.get("KUKKIRI_SPLIT") != "1":
+        return None
+    return [args.gpu] if float(info.get("duration") or 0) >= (PASSES_FROM_MIN if passes else SPLIT_FROM_MIN) * 60 else None
 
 
 def _parse_gpus(spec: str) -> list[int]:
@@ -721,12 +936,21 @@ def _oom_bytes(text: str, pattern: str) -> float | None:
     return float(m[1]) * _OOM_UNITS[m[2]] if m else None
 
 
+def _gpu_prepared(weights: Path, version: str | None = None) -> bool:
+    from kukkiri.weights import restore_detector_dir
+
+    engines = any(weights.glob("export_*/*.engine")) or any(restore_detector_dir(weights, version).glob("export_*/*.engine"))
+    return engines and (half_broken() or any(weights.glob("primary_steps/*.ep")))
+
+
 def _check(args) -> int:
     import json
     import shutil
     import subprocess
 
-    from kukkiri.weights import RELEASES, SHARED, copied_bytes, default_dir, download_size, files, is_ltx, missing, pending_bytes, place, verify, version_of
+    from kukkiri import limits
+    from kukkiri.remaster import VR_HOST_GB
+    from kukkiri.weights import RELEASES, copied_bytes, default_dir, download_size, files, is_component, is_ltx, missing, pending_bytes, place, verify, version_of
 
     def emit(item, status, detail, item_args=None, **kw):
         print(json.dumps({"item": item, "item_args": item_args or {}, "status": status, "detail": detail, "args": kw},
@@ -740,7 +964,7 @@ def _check(args) -> int:
 
     nvidia = pick() is Device.CUDA
     if not nvidia:
-        emit("Graphics card", "ok", "{name}", name={Device.MPS: "Apple GPU", Device.CPU: "CPU"}[pick()])
+        emit("Graphics card", "ok", "{name}", name="CPU")
     elif problem:
         if not torch.cuda.is_available():
             emit("Graphics card", "fail", "no NVIDIA GPU found")
@@ -774,12 +998,16 @@ def _check(args) -> int:
             emit("{model} on this machine", "fail", "needs an NVIDIA GPU: pick {other}", {"model": "kiyo-ltx"}, other=MODELS[0])
         elif problem:
             pass
-        elif gb < LTX_MIN_VRAM_GB:
-            emit("{model} on this machine", "fail", "needs a GPU with 8 GB or more ({gb} GB here): pick {other}",
-                 {"model": "kiyo-ltx"}, gb=f"{gb:.0f}", other=MODELS[0])
+        elif gb < ltx_min_vram_gb():
+            emit("{model} on this machine", "fail", "needs a GPU with {min} GB or more ({gb} GB here): pick {other}",
+                 {"model": "kiyo-ltx"}, min=f"{ltx_min_vram_gb() + 0.5:.0f}", gb=f"{gb:.0f}", other=MODELS[0])
         elif gb < LTX_VR_MIN_VRAM_GB:
             emit("{model} on this machine", "info", "runs ({gb} GB GPU), slower than on 32 GB; for VR video pick {other}",
                  {"model": "kiyo-ltx"}, gb=f"{gb:.0f}", other=MODELS[0])
+        elif limits.gpu_gb(gb) < VR_HOST_GB:
+            emit("{model} on this machine", "info",
+                 "runs ({gb} GB GPU), slower than on 32 GB; VR above 4K uses more system memory", {"model": "kiyo-ltx"},
+                 gb=f"{gb:.0f}")
         else:
             emit("{model} on this machine", "ok", "runs at full speed, VR included", {"model": "kiyo-ltx"})
     where = weights
@@ -804,7 +1032,7 @@ def _check(args) -> int:
     elif bad := verify(weights, version):
         local = files(version)[bad[0]][0]
         emit("Model files ({model})", "fail", "damaged: delete {path} and restore again to download them anew",
-             {"model": shown}, path=str(place(weights, version, local).parent if local.startswith(f"{SHARED}/") else weights))
+             {"model": shown}, path=str(place(weights, version, local).parent if is_component(local) else weights))
     else:
         emit("Model files ({model})", "ok", "downloaded and verified", {"model": shown})
     ff = shutil.which(args.ffmpeg)
@@ -814,7 +1042,7 @@ def _check(args) -> int:
     else:
         emit("ffmpeg", "fail", "not found")
     if nvidia:
-        prepared = any(weights.glob("export_*/*.engine")) and (half_broken() or any(weights.glob("primary_steps/*.ep")))
+        prepared = _gpu_prepared(weights, version)
         emit("GPU preparation", "ok" if prepared else "info",
              "done" if prepared else "not yet: the first restore takes 10 to 20 minutes longer")
     return 0
@@ -849,10 +1077,39 @@ def _small_gpus(args) -> bool:
     return any(mib[g] < 7.5 * 1024 for g in gpus)
 
 
+def _estimate(args) -> int:
+    import json
+
+    from kukkiri import estimate
+    from kukkiri.remaster import RemasterConfig, stream_rate
+    from kukkiri.video_io import probe
+    from kukkiri.weights import is_ltx, version_of
+
+    try:
+        version = version_of(args.model)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    src = Path(args.input)
+    info = probe(src)
+    cfg = RemasterConfig(ltx=is_ltx(version), version=version)
+    fps, stride = stream_rate(info, cfg, src.name, src)
+    n = int(info.get("nb_frames") or 0) or round(fps * float(info.get("video_duration") or 0))
+    frames = -(-n // stride)
+    print(json.dumps(estimate.estimate(f"kiyo-{version}", estimate.staged(info, cfg), estimate.gpu_name(), frames)))
+    return 0
+
+
 _RAN = [False]
 
 
 def main(argv: list[str] | None = None) -> None:
+    from kukkiri import portable
+
+    portable.setup()
+    from kukkiri import portable
+
+    portable.setup()
     p = argparse.ArgumentParser(prog="kukkiri", description="Restore mosaic-censored video, or add mosaics.")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("restore", help="restore videos")
@@ -860,7 +1117,10 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("-o", "--output", help="output video for one input file (.mp4, or .mkv), else an output folder "
                    "(default: <name>.kukkiri-<model>.mp4 next to each input)")
     r.add_argument("--model", help=f"model to restore with: {', '.join(MODELS)} (default: the latest, {MODELS[0]}); "
-                   "restored files are named after it")
+                   "restored files are named after it. Or the folder of a custom model: a detector (detector.pth) "
+                   "and / or one kiyo-ltx LoRA (.safetensors) of your own")
+    r.add_argument("--detector", metavar="|".join(DETECTOR_NAMES), help="restore detector every model finds mosaics "
+                   f"with (default: KUKKIRI_DETECTOR or {DEFAULT_DETECTOR}; v1: the one each model shipped with)")
     r.add_argument("--previews", action="store_true",
                    help="also write up to 3 watermarked before/after clips of the most restored moments")
     r.add_argument("--weights", help="weights directory (default: KUKKIRI_WEIGHTS or a per-user folder); "
@@ -876,7 +1136,8 @@ def main(argv: list[str] | None = None) -> None:
                    f"smaller than this percentage of the picture height are restored by kiyo, larger ones by kiyo-ltx "
                    f"(default {LTX_MIN_SIZE_PCT:g}). Lower it if small areas look smeared or change shape between "
                    "frames; restoring gets slower")
-    r.add_argument("--start", help="restore only from this time (seconds, mm:ss or hh:mm:ss)")
+    r.add_argument("--start", help="restore only from this time (seconds, mm:ss or hh:mm:ss); an mp4 starts at the nearest "
+                   "keyframe before it, usually a few seconds early")
     r.add_argument("--duration", help="restore only this long (seconds, mm:ss or hh:mm:ss)")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
@@ -904,6 +1165,11 @@ def main(argv: list[str] | None = None) -> None:
                    "source's bitrate, default), smaller (about 0.7x, a little softer) or higher (about 1.5x)")
     r.add_argument("--bitrate", type=_positive, metavar="MBPS", help="output video's average bitrate in Mbps, e.g. 12 "
                    "(peaks may reach 1.25x); replaces --quality")
+    r.add_argument("--live", metavar="FOLDER", help="also write a live HLS stream of the restore into FOLDER "
+                   "(index.m3u8 and its segments), to watch it while it runs; for one video")
+    r.add_argument("--patch", action="store_true", help="also write a patch file (<output name>.patch.mkv): only what "
+                   "the restore changed, small. With the same original video, `kukkiri apply` rebuilds the restored one "
+                   "from it on any computer, no GPU needed. The video is restored in one go")
     r.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
     r.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (default: the first)")
     r.add_argument("--gpus", help="restore each video split across these NVIDIA GPUs at once, e.g. 0,1 or all; an "
@@ -934,16 +1200,45 @@ def main(argv: list[str] | None = None) -> None:
     w.add_argument("parts")
     w.add_argument("--weights", required=True)
     w.add_argument("--ffmpeg", default=tool("ffmpeg"))
+    a = sub.add_parser("apply", help="rebuild a restored video from the original and a patch file (restore --patch)")
+    a.add_argument("original", help="the original video: the exact file the patch was made from")
+    a.add_argument("patch", nargs="?", help="the patch file (.patch.mkv)")
+    a.add_argument("--info", action="store_true", help="only show what the patch was made with and from: "
+                   "kukkiri apply --info <patch>")
+    a.add_argument("-o", "--output", help="output video (.mp4, or .mkv; default: the patch's name as .mp4, next to it)")
+    a.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
     d = sub.add_parser("download-weights", help="download and verify the model weights")
     d.add_argument("dest", nargs="?", help="weights directory (default: KUKKIRI_WEIGHTS or a per-user folder)")
     d.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
     d.add_argument("--base-url", help="download location, if not the default")
+    d.add_argument("--detector", metavar="|".join(DETECTOR_NAMES), help="restore detector every model finds mosaics "
+                   f"with (default: KUKKIRI_DETECTOR or {DEFAULT_DETECTOR}; v1: the one each model shipped with)")
     c = sub.add_parser("check", help="check this machine: GPU, driver, memory, disk, model files, ffmpeg")
     c.add_argument("--weights", help="weights directory (default: KUKKIRI_WEIGHTS or a per-user folder)")
     c.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
     c.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
+    c.add_argument("--detector", metavar="|".join(DETECTOR_NAMES), help="restore detector every model finds mosaics "
+                   f"with (default: KUKKIRI_DETECTOR or {DEFAULT_DETECTOR}; v1: the one each model shipped with)")
     c.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (default: the first)")
+    cu = sub.add_parser("_custom")
+    cu.add_argument("folder")
+    cu.add_argument("--weights")
+    cu.add_argument("--model")
+    est = sub.add_parser("estimate", help="estimate how long restoring a video will take, as one JSON line")
+    est.add_argument("input", help="video file")
+    est.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
+    est.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (default: the first)")
     args = p.parse_args(argv)
+    if args.cmd in ("restore", "_parts", "download-weights", "check", "estimate"):
+        from kukkiri import weights
+
+        try:
+            name = weights.select_detector(getattr(args, "detector", None))
+        except ValueError as e:
+            print(f"error: {e}" + ("" if getattr(args, "detector", None) else " (KUKKIRI_DETECTOR)"), file=sys.stderr)
+            sys.exit(1)
+        if getattr(args, "detector", None):
+            os.environ["KUKKIRI_DETECTOR"] = name
     if getattr(args, "gpus", None):
         args.gpu = _parse_gpus(args.gpus)[0]
     if getattr(args, "gpu", None) is not None:
@@ -960,6 +1255,10 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(1)
     if args.cmd == "check":
         sys.exit(_check(args))
+    if args.cmd == "_custom":
+        sys.exit(_custom_check_command(args))
+    if args.cmd == "estimate":
+        sys.exit(_estimate(args))
     import faulthandler
 
     if args.cmd in ("restore", "add-mosaic"):
@@ -981,6 +1280,7 @@ def main(argv: list[str] | None = None) -> None:
         _apply_quiet_filters()
 
         logging.basicConfig(level=logging.WARNING, format="%(name)s: %(message)s")
+        logging.getLogger("kukkiri.ltx").setLevel(logging.INFO)
         try:
             run_parts(Path(args.job), [int(i) for i in args.parts.split(",")], Path(args.weights), ffmpeg=args.ffmpeg)
             rc = 0
@@ -995,6 +1295,8 @@ def main(argv: list[str] | None = None) -> None:
 
         end_log()
         os._exit(rc)
+    if args.cmd == "apply":
+        sys.exit(_apply(args))
     if args.cmd == "download-weights":
         from kukkiri.weights import default_dir, download, version_of
 
@@ -1007,6 +1309,7 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
         sys.exit(0)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(name)s: %(message)s")
+    logging.getLogger("kukkiri.ltx").setLevel(logging.INFO)
     try:
         rc = _restore(args)
     except (SystemExit, Exception, KeyboardInterrupt) as e:

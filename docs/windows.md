@@ -72,12 +72,14 @@ will restore. A row can be changed until it starts.
 
 **Advanced…** shows more settings, which kukkiri remembers:
 
-- **Model:** which kiyo model restores. The app starts on `kiyo-ltx-v1.1` (the clearest detail; about 17 GB, downloaded
+- **Model:** which kiyo model restores. The app starts on `kiyo-ltx-v1.2` (the clearest detail; about 17 GB, downloaded
   the first time it is used) on an NVIDIA GPU with 8 GB or more, and on `kiyo-v4` otherwise or when VR video is turned
-  on. `kiyo-v4` is much faster and runs on any supported GPU; the previous `kiyo-ltx-v1` and an older one (`kiyo-v3`)
-  are still available.
-- **Weights folder:** where the models are kept, by default the `models` folder inside the install folder. Change it
-  only if you keep the models somewhere else.
+  on. `kiyo-v4` is much faster and runs on any supported GPU; the earlier `kiyo-ltx-v1.1` and `kiyo-ltx-v1` and an
+  older one (`kiyo-v3`) are still available.
+- **Weights folder:** where the models are kept, by default the `models` folder inside the install folder. Pick
+  another folder to keep them elsewhere: each model gets its own subfolder in it (shown under the field). A folder
+  that already has model files in it, from an older version or downloaded by hand, is used as it is for every model.
+  Clear the field (✕) to go back to the default.
 - **Output folder:** where restored videos go. Empty means next to each original.
 - **Detection sensitivity:** **High** also finds faint or small mosaics, but may touch things that are not mosaics;
   **Low** makes fewer false detections but may miss some. **Normal** suits most videos.
@@ -90,8 +92,9 @@ will restore. A row can be changed until it starts.
 - **Output quality:** Same as the source (the default) keeps files about the source's size; Smaller files are about 0.7x and a little softer; Higher is about 1.5x.
 - **Restore even if a video looks uncensored:** skips the check described under Restore, for a video it skipped by
   mistake.
-- **Keep 60 fps videos at their full frame rate:** kiyo-ltx restores videos above 30 fps at 30 fps by default, which
-  halves the work; this keeps the full rate, at about twice the time.
+- **Keep videos over 30 fps at their full frame rate:** kiyo-ltx restores videos above 30 fps at about 30 fps by
+  default (1 frame in 2 at 60 fps, 1 in 4 at 120), which cuts the work; this keeps the full rate, at about twice the
+  time for 60 fps.
 
 
 ## Restore
@@ -137,12 +140,12 @@ watermark in the top right corner and have no sound, ready to share. The restore
 ## Stop, and files that fail
 
 **Watch** plays the video being restored while it is restored: it opens in VLC and keeps playing as the restore goes
-on (double-clicking the row does the same). Without VLC installed, kukkiri says where to get it. With kiyo-ltx on a
-GPU with less than 15 GB of memory (20 GB for videos above 1080p), the video is restored in three passes and only written in the last one, so Watch
-turns on near the end of each video there.
+on (double-clicking the row does the same). The arrow next to it opens the video in another player (**Open with…**) or shows the file; without VLC installed, Watch asks which player to open it in. VLC keeps playing as the restore goes on; other players may stop at the end of what is written so far and need reopening. With kiyo-ltx on a
+smaller GPU, the video is restored in three passes and only written in the last one, so Watch turns on later there (which
+GPUs: [kiyo-ltx](kiyo-ltx.md)).
 
 **Stop** ends the video being restored and pauses the queue; its row says **Stopped** and the rest of the queue stays
-**Waiting**. Click **Start** to continue: a video of 15 minutes or more carries on from the parts it has finished
+**Waiting**. Click **Start** to continue: a video of 15 minutes or more (45 with kiyo-ltx on those smaller GPUs) carries on from the parts it has finished
 (kept in a `.kukkiri-job` folder next to its output), a shorter one starts again. **Remove** on a stopped row deletes
 those parts.
 
@@ -164,6 +167,21 @@ It uses the same models as the app, so nothing is downloaded or prepared twice. 
 the [README](../README.md#usage) explains them.
 
 ![The command-line options](media/windows/command-line-help.png)
+
+## Portable mode
+
+To run kukkiri from an external drive, or on a PC where it should leave nothing behind, install it into a folder on that
+drive and create an empty folder named `data` inside the install folder (next to `kukkiri.ico`). From then on kukkiri
+keeps everything it writes in that folder: settings, logs, temporary files and its GPU caches. The models are in the
+install folder already. Move or copy the whole install folder to use it elsewhere.
+
+- Use a folder name in English letters (for example `E:\kukkiri`): kiyo-ltx runs slower from a folder with other
+  characters in its path.
+- A video of 15 minutes or more keeps its finished parts in a `.kukkiri-job` folder next to its output until it is done.
+- When an update is installed, kukkiri writes a few lines to its update log in the PC's user folder, and an update that
+  needs the full installer adds kukkiri to that PC's list of installed programs.
+- The PC it runs on needs an NVIDIA driver of version 580 or newer. Windows itself may still record that a program was
+  run, like it does for any program.
 
 ## Update
 
@@ -203,7 +221,7 @@ wrong.
 - **The models do not download (no access to huggingface.co):** set a mirror before starting kukkiri, for example
   `setx HF_ENDPOINT https://hf-mirror.com` in a Command Prompt, then restart kukkiri. Or download the model's folder
   from [Hugging Face](https://huggingface.co/treehog/kukkiri/tree/main) by hand into one folder and pick it as
-  **Weights folder** in Advanced. `kiyo-ltx-v1.1` needs the files of `ltx-v1.1/`, `ltx-v1/` and
+  **Weights folder** in Advanced. `kiyo-ltx-v1.2` needs the files of `ltx-v1.2/`, `ltx-v1/` and
   `shared/ltx-2.5-22b-distilled/`.
 - **"ran out of system memory" with kiyo-ltx:** close other programs and let Windows manage the page file size
   (System Properties → Advanced → Performance Settings → Advanced → Virtual memory).

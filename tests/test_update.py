@@ -52,10 +52,12 @@ def test_a_release_names_its_package_digest_and_runtime():
     assert rel.wheel_url and rel.wheel_sha256 == "c" * 64 and rel.runtime == "ab" * 8
 
 
-def test_patches_count_and_test_builds_never_update():
+def test_patches_count_and_a_test_build_comes_before_its_release():
     assert update.newer("0.14.1", "0.14.0") and update.newer("v1.0.0", "0.14.9")
     assert not update.newer("0.14.0", "0.14.0") and not update.newer("0.14.1", "0.0.0.dev0")
-    assert not update.newer("0.14.1", "0.14.1.dev3")
+    assert update.newer("0.14.1", "0.14.1.dev3")
+    assert not update.newer("0.14.1", "0.14.2.dev3") and update.newer("0.14.2", "0.14.2.dev3")
+    assert not update.newer("0.14.1", "0.14.1.post1") and not update.newer("nightly", "0.14.0")
 
 
 def test_code_update_only_on_the_same_runtime(tmp_path):
@@ -416,3 +418,19 @@ def test_changes_crlf_and_install_inside_an_entry():
     assert changes(crlf) == "### Fixes\n\n- a fix"
     inner = "### New\n\n```\n## Install\n```\n\n### Fixes\n\n- later fix\n\n## Install\n\nfooter\n"
     assert changes(inner) == "### New\n\n```\n## Install\n```\n\n### Fixes\n\n- later fix"
+def _rel(v, body, **more):
+    return {"tag_name": f"v{v}", "body": body + "\n\n## Install\n\nWindows: download", **more}
+
+
+def test_notes_since_lists_every_missed_release_newest_first():
+    rels = [_rel("0.19.6", "### Fixes\n\n- six"), _rel("0.19.5", "### New\n\n- five"), _rel("0.19.4", "### Fixes\n\n- four"),
+            _rel("0.19.7", "- not out for this user", prerelease=True), {"tag_name": "nightly", "body": "x"}]
+    text = update.notes_since(rels, "0.19.4", "0.19.6")
+    assert text == "## 0.19.6\n\n### Fixes\n\n- six\n\n## 0.19.5\n\n### New\n\n- five"
+
+
+def test_notes_since_is_none_for_one_release_or_a_bad_list():
+    rels = [_rel("0.19.6", "- six"), _rel("0.19.5", "- five")]
+    assert update.notes_since(rels, "0.19.5", "0.19.6") is None
+    assert update.notes_since({"message": "rate limited"}, "0.19.4", "0.19.6") is None
+    assert update.notes_since(rels, "0.0.0.dev0", "0.19.6") is None

@@ -3,7 +3,7 @@ from kukkiri import device
 
 def _fresh(monkeypatch, cuda=True, libs_load=True):
     monkeypatch.setattr(device, "_nv_video", None)
-    monkeypatch.setattr(device, "pick", lambda: device.Device.CUDA if cuda else device.Device.MPS)
+    monkeypatch.setattr(device, "pick", lambda: device.Device.CUDA if cuda else device.Device.CPU)
     monkeypatch.setattr(device, "_nv_video_libs", lambda: libs_load)
 
 

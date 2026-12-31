@@ -47,3 +47,4 @@ kukkiri = ["icon.png", "watermark.png", "w8a16_volta.cu"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+testpaths = ["tests"]  # training/ runs in a model folder's trainer environment (training/README.md)

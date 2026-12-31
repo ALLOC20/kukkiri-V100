@@ -6,6 +6,7 @@ _STRINGS = {
     "Add videos": ("동영상 추가", "添加视频", "新增影片"),
     "Add folder": ("폴더 추가", "添加文件夹", "新增資料夾"),
     "Remove": ("제거", "移除", "移除"),
+    "Remove finished videos": ("완료된 영상 제거", "移除已完成的视频", "移除已完成的影片"),
     "Move up": ("위로 이동", "上移", "上移"),
     "Move down": ("아래로 이동", "下移", "下移"),
     "Advanced": ("고급", "高级", "進階"),
@@ -89,10 +90,10 @@ _STRINGS = {
     "next to each input": ("각 원본 파일 옆", "与原视频相同位置", "與原影片相同位置"),
     "latest": ("최신", "最新", "最新"),
     "best quality, needs an 8 GB GPU": ("최고 품질, 8 GB GPU 필요", "画质最佳，需要 8 GB 显存的 GPU", "畫質最佳，需要 8 GB 顯示記憶體的 GPU"),
-    "Keep 60 fps videos at their full frame rate (kiyo-ltx, about twice as slow)": (
-        "60fps 동영상을 원래 프레임 속도로 유지 (kiyo-ltx, 약 2배 느림)",
-        "60 fps 视频保持原帧率（kiyo-ltx，约慢一倍）",
-        "60 fps 影片保持原影格率（kiyo-ltx，約慢一倍）",
+    "Keep videos over 30 fps at their full frame rate (kiyo-ltx, slower)": (
+        "30fps를 넘는 동영상을 원래 프레임 속도로 유지 (kiyo-ltx, 더 느림)",
+        "30 fps 以上的视频保持原帧率（kiyo-ltx，更慢）",
+        "30 fps 以上的影片保持原影格率（kiyo-ltx，較慢）",
     ),
     "Low RAM mode (kiyo-ltx: for PCs with 32 GB of RAM or less, somewhat slower)": (
         "저RAM 모드 (kiyo-ltx: RAM 32 GB 이하 PC용, 약간 느림)",
@@ -151,6 +152,17 @@ _STRINGS = {
     "High (also finds faint or small mosaics)": (
         "높음 (흐리거나 작은 모자이크도 감지)", "高（也能检测模糊或细小的马赛克）", "高（也能偵測模糊或細小的馬賽克）"),
     "Low (fewer false detections)": ("낮음 (오감지 감소)", "低（减少误检）", "低（減少誤判）"),
+    "Also write a patch file (alpha)": ("패치 파일도 저장 (알파)", "同时生成补丁文件（alpha）", "同時產生修補檔（alpha）"),
+    "Also saves a small file with only what the restore changed. With the same original video, `kukkiri apply` rebuilds the restored video from it on any computer, no GPU needed. Alpha: the format may still change.": (
+        "복원으로 바뀐 부분만 담은 작은 파일도 함께 저장합니다. 같은 원본 동영상이 있으면 `kukkiri apply`가 어떤 컴퓨터에서든 GPU 없이 이 파일로 복원된 동영상을 다시 만듭니다. 알파: 형식이 바뀔 수 있습니다.",
+        "同时保存一个只包含修复所改动内容的小文件。只要有同一个原视频，`kukkiri apply` 就能在任何电脑上用它重新生成修复后的视频，无需 GPU。Alpha：格式仍可能变化。",
+        "同時儲存一個只包含修復所更動內容的小檔案。只要有同一個原始影片，`kukkiri apply` 就能在任何電腦上用它重新產生修復後的影片，不需要 GPU。Alpha：格式仍可能變動。",
+    ),
+    "No patch file for this video: it does not work with a section, VR, Limit to 1080p or all GPUs yet.": (
+        "이 동영상은 패치 파일을 만들지 않습니다: 구간 복원, VR, 1080p로 제한, 모든 GPU 사용과는 아직 함께 쓸 수 없습니다.",
+        "此视频不生成补丁文件：片段修复、VR、限制为 1080p 或使用全部 GPU 时暂不支持。",
+        "此影片不產生修補檔：片段修復、VR、限制為 1080p 或使用全部 GPU 時暫不支援。",
+    ),
     "Limit to 1080p (faster for 4K videos)": ("1080p로 제한 (4K 동영상이 더 빨라짐)", "限制为 1080p（4K 视频更快）",
                                               "限制為 1080p（4K 影片更快）"),
     "Restore even if a video looks uncensored": ("무수정으로 보이는 동영상도 복원", "即使视频看起来没有打码也进行修复",
@@ -188,7 +200,6 @@ _STRINGS = {
         "kukkiri가 그래픽 카드 시간을 얼마나 쓰는지 정합니다. 50%이면 작업한 만큼 쉬어서 게임과 다른 앱이 부드럽게 돌아갑니다. 복원은 더 오래 걸립니다.",
         "kukkiri 占用显卡时间的比例。设为 50% 时，它工作多久就暂停多久，游戏和其他应用保持流畅。修复耗时更长。",
         "kukkiri 佔用顯示卡時間的比例。設為 50% 時，它工作多久就暫停多久，遊戲和其他應用程式保持流暢。修復耗時更長。"),
-    "{n} min (this pass)": ("{n}분 (이번 단계)", "{n} 分钟（本阶段）", "{n} 分鐘（本階段）"),
     "whole video": ("전체 동영상", "整个视频", "整部影片"),
     "from {start}": ("{start}부터", "从 {start} 开始", "從 {start} 開始"),
     "Restore only part of this video": ("이 동영상의 일부만 복원", "只修复此视频的一部分", "只修復此影片的一部分"),
@@ -246,24 +257,23 @@ _STRINGS = {
     "Cutting section": ("구간 자르는 중", "正在截取片段", "正在擷取片段"),
     "Cancelled": ("취소됨", "已取消", "已取消"),
     "Stopped": ("중지됨", "已停止", "已停止"),
-    "With kiyo-ltx on a GPU with less than 15 GB of memory (20 GB for videos above 1080p) the video is restored in "
-    "passes and written in the last one: Watch turns on near the end.": (
-        "메모리가 15GB 미만인 GPU(1080p를 넘는 동영상은 20GB 미만)에서 kiyo-ltx는 여러 단계로 복원하며 마지막 단계에서 동영상을 기록합니다. 보기 버튼은 거의 끝날 때 켜집니다.",
-        "在显存少于 15 GB（高于 1080p 的视频为 20 GB）的 GPU 上，kiyo-ltx 分多遍修复，并在最后一遍写入视频：观看按钮会在接近结束时才可用。",
-        "在顯示記憶體少於 15 GB（高於 1080p 的影片為 20 GB）的 GPU 上，kiyo-ltx 分多次修復，並在最後一次寫入影片：觀看按鈕會在接近結束時才可用。",
+    "With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.": (
+        "이 GPU에서 kiyo-ltx는 동영상을 단계별로 기록하므로 보기 버튼이 켜지기까지 시간이 걸릴 수 있습니다.",
+        "在这块 GPU 上，kiyo-ltx 分步写入视频，所以观看按钮可能要过一会儿才可用。",
+        "在這張 GPU 上，kiyo-ltx 分步寫入影片，所以觀看按鈕可能要過一會兒才可用。",
     ),
     "Watch": ("보기", "观看", "觀看"),
-    "Play the video being restored while it is restored, in VLC": (
-        "복원 중인 동영상을 복원하는 동안 VLC에서 재생합니다",
-        "在修复过程中用 VLC 播放正在修复的视频",
-        "在修復過程中用 VLC 播放正在修復的影片",
+    "Play the video being restored while it is restored": (
+        "복원 중인 동영상을 복원하는 동안 재생합니다",
+        "在修复过程中播放正在修复的视频",
+        "在修復過程中播放正在修復的影片",
     ),
-    "To watch a video while it is restored, install VLC (videolan.org): kukkiri opens it there and it keeps playing as "
-    "the restore goes on. The finished video plays in any player.": (
-        "복원 중에 동영상을 보려면 VLC(videolan.org)를 설치하세요. kukkiri가 VLC에서 열고, 복원이 진행되는 동안 계속 "
-        "재생됩니다. 완성된 동영상은 어떤 플레이어에서나 재생됩니다.",
-        "要在修复过程中观看视频，请安装 VLC（videolan.org）：kukkiri 会用它打开，并随修复进度持续播放。修复完成的视频可用任何播放器播放。",
-        "要在修復過程中觀看影片，請安裝 VLC（videolan.org）：kukkiri 會用它開啟，並隨修復進度持續播放。修復完成的影片可用任何播放器播放。",
+    "Open with…": ("연결 프로그램…", "打开方式…", "開啟方式…"),
+    "Show in folder": ("폴더에서 보기", "在文件夹中显示", "在資料夾中顯示"),
+    "VLC keeps playing as the restore goes on. Other players may stop at the end of what's written so far and need reopening.": (
+        "VLC는 복원이 진행되는 동안 계속 재생됩니다. 다른 플레이어는 지금까지 기록된 부분의 끝에서 멈출 수 있어 다시 열어야 합니다.",
+        "VLC 会随修复进度持续播放。其他播放器可能会在已写入内容的末尾停止，需要重新打开。",
+        "VLC 會隨修復進度持續播放。其他播放器可能會在已寫入內容的結尾停止，需要重新開啟。",
     ),
     "Done": ("완료", "完成", "完成"),
     "Skipped: {reason}": ("건너뜀: {reason}", "已跳过：{reason}", "已略過：{reason}"),
@@ -325,15 +335,20 @@ _STRINGS = {
         "찾음 (직접 다운로드): 복원을 시작할 때 확인하고 준비합니다", "已找到（手动下载）：开始修复时检查并准备", "已找到（手動下載）：開始修復時檢查並準備"),
     "{model} on this machine": ("이 컴퓨터에서 {model}", "本机上的 {model}", "本機上的 {model}"),
     "needs an NVIDIA GPU: pick {other}": ("NVIDIA GPU가 필요합니다: {other}을(를) 선택하세요", "需要 NVIDIA GPU：请选择 {other}", "需要 NVIDIA GPU：請選擇 {other}"),
-    "needs a GPU with 8 GB or more ({gb} GB here): pick {other}": (
-        "8 GB 이상의 GPU가 필요합니다 (현재 {gb} GB): {other}을(를) 선택하세요",
-        "需要 8 GB 或以上显存的 GPU（本机 {gb} GB）：请选择 {other}",
-        "需要 8 GB 或以上顯示記憶體的 GPU（本機 {gb} GB）：請選擇 {other}",
+    "needs a GPU with {min} GB or more ({gb} GB here): pick {other}": (
+        "{min} GB 이상의 GPU가 필요합니다 (현재 {gb} GB): {other}을(를) 선택하세요",
+        "需要 {min} GB 或以上显存的 GPU（本机 {gb} GB）：请选择 {other}",
+        "需要 {min} GB 或以上顯示記憶體的 GPU（本機 {gb} GB）：請選擇 {other}",
     ),
     "runs ({gb} GB GPU), slower than on 32 GB; for VR video pick {other}": (
         "실행 가능 ({gb} GB GPU), 32 GB보다 느림; VR 동영상은 {other}을(를) 선택하세요",
         "可以运行（{gb} GB 显存），比 32 GB 慢；VR 视频请选择 {other}",
         "可以執行（{gb} GB 顯示記憶體），比 32 GB 慢；VR 影片請選擇 {other}",
+    ),
+    "runs ({gb} GB GPU), slower than on 32 GB; VR above 4K uses more system memory": (
+        "실행 가능 ({gb} GB GPU), 32 GB보다 느림; 4K를 넘는 VR은 시스템 메모리를 더 사용합니다",
+        "可以运行（{gb} GB 显存），比 32 GB 慢；高于 4K 的 VR 会占用更多系统内存",
+        "可以執行（{gb} GB 顯示記憶體），比 32 GB 慢；高於 4K 的 VR 會占用更多系統記憶體",
     ),
     "runs at full speed, VR included": ("VR 포함 최고 속도로 실행", "全速运行，包括 VR", "全速執行，包括 VR"),
     "{free} GB free on {path}: {model} needs about {size} of disk space": (
@@ -358,6 +373,59 @@ _STRINGS = {
         "尚未完成：首次修复会多花 10 到 20 分钟",
         "尚未完成：首次修復會多花 10 到 20 分鐘",
     ),
+    "+ Custom…": ("+ 사용자 지정…", "+ 自定义…", "+ 自訂…"),
+    "custom": ("사용자 지정", "自定义", "自訂"),
+    "Remove this custom model from the list (its folder stays as it is)": (
+        "이 사용자 지정 모델을 목록에서 제거합니다 (폴더는 그대로 둡니다)",
+        "从列表中移除此自定义模型（其文件夹保持不变）",
+        "從清單中移除此自訂模型（其資料夾保持不變）",
+    ),
+    "A LoRA needs kiyo-ltx, which does not run on this computer": (
+        "LoRA에는 kiyo-ltx가 필요하며, 이 컴퓨터에서는 실행되지 않습니다",
+        "LoRA 需要 kiyo-ltx，而它无法在这台电脑上运行",
+        "LoRA 需要 kiyo-ltx，而它無法在這台電腦上執行",
+    ),
+    "{folder} is not a folder kukkiri can read": (
+        "{folder}은(는) kukkiri가 읽을 수 있는 폴더가 아닙니다", "{folder} 不是 kukkiri 可以读取的文件夹", "{folder} 不是 kukkiri 可以讀取的資料夾"),
+    "more than one LoRA in this folder ({files}): keep one": (
+        "이 폴더에 LoRA가 둘 이상 있습니다 ({files}): 하나만 남기세요",
+        "此文件夹中有多个 LoRA（{files}）：请只保留一个",
+        "此資料夾中有多個 LoRA（{files}）：請只保留一個",
+    ),
+    "no detector or LoRA in this folder": ("이 폴더에 감지기나 LoRA가 없습니다", "此文件夹中没有检测器或 LoRA", "此資料夾中沒有偵測器或 LoRA"),
+    "{file} is damaged or not a {kind} file": (
+        "{file}이(가) 손상되었거나 {kind} 파일이 아닙니다", "{file} 已损坏或不是 {kind} 文件", "{file} 已損壞或不是 {kind} 檔案"),
+    "{file} holds no LoRA layers (lora_A / lora_B pairs)": (
+        "{file}에 LoRA 레이어(lora_A / lora_B 쌍)가 없습니다",
+        "{file} 中没有 LoRA 层（lora_A / lora_B 对）",
+        "{file} 中沒有 LoRA 層（lora_A / lora_B 對）",
+    ),
+    "{file} does not fit {model}: the model has no layer {layer}": (
+        "{file}이(가) {model}에 맞지 않습니다: 모델에 {layer} 레이어가 없습니다",
+        "{file} 与 {model} 不匹配：模型中没有 {layer} 层",
+        "{file} 與 {model} 不相符：模型中沒有 {layer} 層",
+    ),
+    "{file} does not fit {model}: layer {layer} is {got} in the file and {want} in the model": (
+        "{file}이(가) {model}에 맞지 않습니다: {layer} 레이어가 파일에서는 {got}, 모델에서는 {want}입니다",
+        "{file} 与 {model} 不匹配：{layer} 层在文件中为 {got}，在模型中为 {want}",
+        "{file} 與 {model} 不相符：{layer} 層在檔案中為 {got}，在模型中為 {want}",
+    ),
+    "{file} needs its detector.json (the settings it was trained with) next to it": (
+        "{file} 옆에 detector.json(학습에 사용한 설정)이 있어야 합니다",
+        "{file} 旁边需要有它的 detector.json（训练时使用的设置）",
+        "{file} 旁邊需要有它的 detector.json（訓練時使用的設定）",
+    ),
+    "{file} is a {kind} detector: kukkiri needs {want}": (
+        "{file}은(는) {kind} 감지기입니다: kukkiri에는 {want}이(가) 필요합니다",
+        "{file} 是 {kind} 检测器：kukkiri 需要 {want}",
+        "{file} 是 {kind} 偵測器：kukkiri 需要 {want}",
+    ),
+    "{file} is not a {want} detector (layer {layer})": (
+        "{file}은(는) {want} 감지기가 아닙니다 ({layer} 레이어)",
+        "{file} 不是 {want} 检测器（{layer} 层）",
+        "{file} 不是 {want} 偵測器（{layer} 層）",
+    ),
+    "kiyo-{version} does not take a LoRA": ("kiyo-{version}은(는) LoRA를 사용할 수 없습니다", "kiyo-{version} 不能使用 LoRA", "kiyo-{version} 不能使用 LoRA"),
 }
 _COLUMN = {"ko": 0, "zh_CN": 1, "zh_TW": 2}
 _lang = "en"

@@ -13,8 +13,8 @@ import torch.nn.functional as F
 
 from kukkiri.errors import FFmpegError, SourceTruncated
 from kukkiri.tools import tool
-from kukkiri.video_io import FROM_BGR, TO_BGR, frame_rate_mode, probe
-from kukkiri.video_io_gpu import VBR_PEAK, SharedFrameStore
+from kukkiri.video_io import FROM_BGR, TO_BGR, encoder_args, frame_rate_mode, probe
+from kukkiri.video_io_gpu import SharedFrameStore
 
 TAIL_S = 3.0
 REORDERED = 2
@@ -137,17 +137,7 @@ class FfmpegVideoWriter:
 
     def __init__(self, width: int, height: int, fps: float, qp: int, stream, max_bitrate: int | None = None,
                  idr_period: int | None = None, ffmpeg: str = "ffmpeg", codec: str = "h264"):
-        hevc = codec == "hevc"
-        if sys.platform == "darwin":
-            vt = ["-c:v", "hevc_videotoolbox"] if hevc else ["-c:v", "h264_videotoolbox", "-profile:v", "high"]
-            enc = [*vt, *(["-b:v", str(max_bitrate)] if max_bitrate else ["-q:v", "80"])]
-        else:
-            lib = ["-c:v", "libx265" if hevc else "libx264", "-preset", "veryfast"]
-            if max_bitrate:
-                peak = str(int(max_bitrate * VBR_PEAK))
-                enc = [*lib, "-b:v", str(int(max_bitrate)), "-maxrate", peak, "-bufsize", peak]
-            else:
-                enc = [*lib, "-crf", str(qp + 5 if hevc else qp)]
+        enc = encoder_args(codec, qp, max_bitrate)
         cmd = [ffmpeg, "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", f"{fps:.6f}",
                "-i", "-", "-vf", FROM_BGR, *enc,
                "-bf", "0", *(["-g", str(idr_period)] if idr_period else []), "-f", codec, "-"]

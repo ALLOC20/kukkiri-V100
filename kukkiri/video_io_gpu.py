@@ -12,6 +12,7 @@ import torch
 
 from kukkiri.errors import FFmpegError
 from kukkiri.tools import tool
+from kukkiri.video_io import VBR_PEAK
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,6 @@ _NVC_LOCK = (
 GPU_READABLE_CONTAINERS = {"mp4", "mov"}
 GPU_READABLE_PIX_FMTS = {"h264": {"yuv420p", "yuvj420p"}, "hevc": {"yuv420p", "yuvj420p", "yuv420p10le"}}
 MUXABLE_AUDIO = {"aac", "mp3", "ac3", "eac3"}
-VBR_PEAK = 1.25
 NVENC_H264 = ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "16"]
 X264_H264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14"]
 NVENC_HEVC = ["-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "18", "-tag:v", "hvc1"]
@@ -88,7 +88,22 @@ def _field_coded(video: Path) -> bool:
         return False
 
 
-def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> Path:
+LEAD_PACKETS = 300
+
+
+def _unshown_lead(video: Path) -> int:
+    try:
+        run = subprocess.run(
+            [tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-read_intervals", f"%+#{LEAD_PACKETS}",
+             "-show_entries", "packet=flags", "-of", "csv=p=0", str(video)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    return sum("D" in line for line in run.stdout.split())
+
+
+def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg", only_check: bool = False) -> Path | None:
     streams = subprocess.run(
         [tool("ffprobe"), "-v", "error", "-show_entries", "format=format_name:stream=codec_type,codec_name,pix_fmt", "-of",
          "json", str(video)],
@@ -108,7 +123,16 @@ def gpu_readable_source(video: Path, out_dir: Path, ffmpeg: str = "ffmpeg") -> P
     audio = [st.get("codec_name") for st in j.get("streams", []) if st.get("codec_type") == "audio"]
     audio_ok = all(a in MUXABLE_AUDIO for a in audio)
     if container_ok and video_ok and audio_ok:
-        return Path(video)
+        lead = _unshown_lead(video) if "mov" in j.get("format", {}).get("format_name", "") else 0
+        if lead <= 1:
+            return Path(video)
+        if only_check:
+            return None
+        logger.warning(f"{Path(video).name}: starts with {lead}{'+' if lead >= LEAD_PACKETS else ''} frames it does not show "
+                       "(a cut made without re-encoding): converting first")
+        video_ok = False
+    if only_check:
+        return None
     out = Path(out_dir) / "source_readable.mp4"
     from kukkiri.video_io import frame_rate_mode
 
@@ -245,7 +269,41 @@ class GpuFrameStore:
         return out
 
 
+class HostPool:
+
+    def __init__(self, n: int, hw: tuple[int, int], block: int = 8):
+        self.n, self.hw = n, tuple(hw)
+        self._free: list = []
+        self._cv = threading.Condition()
+        try:
+            for _ in range(-(-n // block)):
+                self._free.extend(torch.zeros((block, *self.hw, 3), dtype=torch.uint8).unbind(0))
+        except BaseException:
+            self._free.clear()
+            raise
+        del self._free[n:]
+
+    def take(self, stopped=lambda: False) -> torch.Tensor | None:
+        with self._cv:
+            while not self._free:
+                if stopped():
+                    return None
+                self._cv.wait(timeout=0.5)
+            return self._free.pop()
+
+    def give(self, t: torch.Tensor) -> None:
+        with self._cv:
+            self._free.append(t)
+            self._cv.notify()
+
+    def close(self) -> None:
+        with self._cv:
+            self._free.clear()
+
+
 class SharedFrameStore:
+
+    pool = None
 
     def __init__(
         self,
@@ -259,6 +317,7 @@ class SharedFrameStore:
         stride: int = 1,
         start: int = 0,
         end: int | None = None,
+        pool: HostPool | None = None,
     ):
         import PyNvVideoCodec as nvc
         from PyNvVideoCodec.decoders.SimpleDecoder import SimpleDecoder
@@ -280,6 +339,7 @@ class SharedFrameStore:
         if self.scale_to is not None:
             self.hw = self.scale_to
         self.max_window = max(min_window, int(budget_bytes // (self.hw[0] * self.hw[1] * 3)))
+        self.pool = pool
         self._buf: dict = {}
         self._cv = threading.Condition()
         self._head = 0
@@ -287,6 +347,10 @@ class SharedFrameStore:
         self._done = False
         self._stopped = False
         self.decoded = 0
+
+    @property
+    def host(self) -> bool:
+        return self.pool is not None
 
     def __len__(self) -> int:
         return self.n
@@ -310,10 +374,18 @@ class SharedFrameStore:
                 if not batch:
                     continue
                 torch.cuda.current_stream().synchronize()
+                held = [self._park(t) for t in batch] if self.host else batch
+                if any(h is None for h in held):
+                    for h in held:
+                        if h is not None:
+                            self.pool.give(h)
+                    return
                 with self._cv:
-                    for t in batch:
+                    for t in held:
                         if self._head >= self._low:
                             self._buf[self._head] = t
+                        elif self.host:
+                            self.pool.give(t)
                         self._head += 1
                     self.decoded = self._head
                     self._cv.notify_all()
@@ -332,9 +404,21 @@ class SharedFrameStore:
                 raise IndexError(i)
             return self._buf[i]
 
+    def host_frames(self) -> int:
+        return -(-(self.max_window + self.batch) // self.batch) * self.batch
+
+    def _park(self, t: torch.Tensor) -> torch.Tensor | None:
+        h = self.pool.take(lambda: self._stopped)
+        if h is not None and h.shape != t.shape:
+            self.pool.give(h)
+            raise RuntimeError(f"decoded frame {tuple(t.shape)} does not fit the host buffers {tuple(h.shape)}")
+        return None if h is None else h.copy_(t)
+
     def release(self, i: int) -> None:
         with self._cv:
-            self._buf.pop(i, None)
+            t = self._buf.pop(i, None)
+            if self.host and t is not None:
+                self.pool.give(t)
             self._low = max(self._low, i + 1)
             self._cv.notify_all()
 

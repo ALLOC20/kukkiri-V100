@@ -283,15 +283,7 @@ class CensorDetector:
         if not getattr(self, "_warm", False):
             m.predict(np.zeros((1080, 1920, 3), np.uint8), threshold=self.threshold, include_source_image=False)
             self._warm = True
-            if m.model.device.type == Device.MPS.value:
-                try:
-                    m.model.model.export()
-                    _native_grid_sample()
-                except (AttributeError, ImportError) as e:
-                    logger.warning(f"detector speedups not applied: {e!r}")
         net, pp, dev = m.model.model, m.model.postprocess, m.model.device
-        if dev.type == Device.MPS.value:
-            batch_size = min(batch_size, MPS_BATCH)
         res = int(m.model.resolution)
         mean = torch.tensor(m.means, device=dev).view(1, 3, 1, 1)
         std = torch.tensor(m.stds, device=dev).view(1, 3, 1, 1)

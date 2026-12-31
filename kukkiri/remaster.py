@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import logging
@@ -8,6 +9,7 @@ import os
 import sys
 import queue
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -32,6 +34,7 @@ class RemasterConfig:
     batch: int = 8
     max_pixels: int | None = None
     threshold_scale: float = 1.0
+    sensitivity: str | None = None
     gap: int = 6
     min_length: int = 2
     qp: int = 14
@@ -49,6 +52,8 @@ class RemasterConfig:
     codec: str = "h264"
     codec_fitted: bool = False
     ltx_strength: float = 1.0
+    custom_lora: str | None = None
+    custom_detector: str | None = None
     bitrate: float | None = None
     version: str | None = None
 
@@ -90,6 +95,7 @@ class RemasterResult:
     output_bytes: int = 0
     tracks: list[tuple[int, int, float]] = field(default_factory=list)
     face_tracks: list[tuple[int, int]] = field(default_factory=list)
+    patch: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -106,6 +112,10 @@ def _small_card(gb: float = 7.5) -> bool:
     import torch
 
     return torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory < gb * 2**30
+
+
+def _ltx_low_memory() -> bool:
+    return _small_card()
 
 
 FREE_MARGIN_GB = float(os.environ.get("KUKKIRI_FREE_MARGIN_GB", "0.25"))
@@ -150,7 +160,7 @@ def _decode_batch(hw: tuple[int, int]) -> int:
 
     if hw[0] * hw[1] <= 1920 * 1080 or not torch.cuda.is_available():
         return 32
-    return 8 if limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30) < LTX_STAGED_BIG_GB else 32
+    return 8 if limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30) < DECODE_SMALL_GB else 32
 
 
 def _frame_budget() -> int:
@@ -158,16 +168,24 @@ def _frame_budget() -> int:
 
 
 STAGED_SPANS = {"detect": (0.0, 15.0), "ltx": (15.0, 85.0), "remaster": (85.0, 100.0)}
-LTX_STAGED_GB = 15
-LTX_STAGED_BIG_GB = 20
+LTX_STAGED_GB = 11.25
+LTX_STAGED_BIG_GB = 15
+LTX_STAGED_MAPPED_GB, LTX_STAGED_MAPPED_BIG_GB = 15, 20
+DECODE_SMALL_GB = 20
 LTX_STAGED_RAM_GB = 24
+LTX_MAP_RAM_GB = 36
 
 
 def _ltx_map_blocks() -> bool:
-    if os.environ.get("KUKKIRI_LTX_MAP") != "1":
-        return False
-    logger.info("kiyo-ltx: the streamed model blocks are read from the model file (KUKKIRI_LTX_MAP=1)")
-    return True
+    env = os.environ.get("KUKKIRI_LTX_MAP")
+    if env in ("0", "1"):
+        why = "KUKKIRI_LTX_MAP=1" if env == "1" else ""
+    else:
+        ram = _windows_ram_gb()
+        why = f"{ram:.0f} GB RAM" if ram is not None and ram <= LTX_MAP_RAM_GB else ""
+    if why:
+        logger.info(f"kiyo-ltx: the streamed model blocks are read from the model file ({why})")
+    return bool(why)
 
 
 def _windows_ram_gb() -> float | None:
@@ -192,7 +210,11 @@ def _ltx_staged(big: bool = False) -> bool:
         gb = limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30)
         ram = limits.ram_gb(_windows_ram_gb())
         short = ram is not None and ram < LTX_STAGED_RAM_GB and gb < LTX_WHOLE_MODEL_GB
-        staged = gb < LTX_STAGED_GB or short or (big and gb < LTX_STAGED_BIG_GB)
+        win = _windows_ram_gb()
+        mapped = os.environ.get("KUKKIRI_LTX_MAP") == "1" or (os.environ.get("KUKKIRI_LTX_MAP") != "0" and win is not None
+                                                              and win <= LTX_MAP_RAM_GB)
+        small, big_small = (LTX_STAGED_MAPPED_GB, LTX_STAGED_MAPPED_BIG_GB) if mapped else (LTX_STAGED_GB, LTX_STAGED_BIG_GB)
+        staged = gb < small or short or (big and gb < big_small)
         if staged:
             why = f"{gb:.0f} GB GPU" + (f", {ram:.0f} GB RAM" if short else "") + (", above 1080p" if big else "")
             logger.info(f"kiyo-ltx staged mode ({why}): detection, LTX and kiyo run as separate passes (slower)")
@@ -213,7 +235,8 @@ def _ltx_resident_blocks() -> int | None:
     gb = limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30)
     if gb >= LTX_FULL_BATCH_GB:
         return None
-    os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "1.5" if gb < LTX_STAGED_BIG_GB else "2")
+    os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB",
+                          "1" if gb < LTX_STAGED_MAPPED_GB else "1.5" if gb < LTX_STAGED_MAPPED_BIG_GB else "2")
     os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", "1")
     if gb >= LTX_WHOLE_MODEL_GB:
         return None
@@ -223,15 +246,65 @@ def _ltx_resident_blocks() -> int | None:
     return keep
 
 
+LTX_STAGED_BASE_GB = 9
+LTX_BLOCK_GB = 0.27
+
+
+def _ltx_staged_resident_blocks(big: bool = False) -> int:
+    env = os.environ.get("KUKKIRI_LTX_RESIDENT_BLOCKS")
+    if env:
+        return int(env)
+    if big:
+        return 0
+    import torch
+
+    from kukkiri import limits
+
+    gb = limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30)
+    return _staged_blocks_for(gb)
+
+
+def _staged_blocks_for(gb: float) -> int:
+    return max(0, min(48, int((gb - LTX_STAGED_BASE_GB) / LTX_BLOCK_GB)))
+
+
 WORK_FRAMES = 120
+HOST_BATCH, HOST_QUEUE = 8, 2
+HOST_WORK_FRAMES = (HOST_QUEUE + 2) * HOST_BATCH + 16
+VR_HOST_GB = 30
 
 
-def _check_frame_room(hw: tuple[int, int], window: int) -> None:
+def _vr_host_frames(cfg: RemasterConfig, hw: tuple[int, int]) -> bool:
+    import torch
+
+    return bool(cfg.vr and max(hw) > ENCODE_MAX_SIDE and torch.cuda.is_available()
+                and limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30) < VR_HOST_GB)
+
+
+def _host_pool(frames, cfg: RemasterConfig):
+    from kukkiri.video_io_gpu import HostPool
+
+    n = frames.host_frames()
+    need = n * frames.hw[0] * frames.hw[1] * 3 / 2**30
+    what = f"{frames.hw[1]}x{frames.hw[0]} VR on this GPU needs about {need:.0f} GB of free system memory for its frames"
+    other = ", or restore it with kiyo-v4" if cfg.ltx else ""
+    cap = limits.ram_gb(None)
+    if cap is not None and need > cap:
+        raise Explained(f"{what}, more than the {cap:.0f} GB RAM limit (Resource use: RAM): raise the limit")
+    try:
+        pool = HostPool(n, frames.hw, HOST_BATCH)
+    except (RuntimeError, MemoryError):
+        raise Explained(f"{what}, and this PC could not give it: close other programs{other}") from None
+    logger.info(f"decoded frames held in system memory: {need:.1f} GB")
+    return pool
+
+
+def _check_frame_room(hw: tuple[int, int], window: int, host: bool = False) -> None:
     import torch
 
     if max(hw) <= ENCODE_MAX_SIDE:
         return
-    need = (window + WORK_FRAMES) * hw[0] * hw[1] * 3
+    need = (HOST_WORK_FRAMES if host else window + WORK_FRAMES) * hw[0] * hw[1] * 3
     torch.cuda.empty_cache()
     free, _ = torch.cuda.mem_get_info()
     cap = limits.gpu_memory_cap()
@@ -243,29 +316,63 @@ def _check_frame_room(hw: tuple[int, int], window: int) -> None:
                         "use: GPU memory) or use a GPU with more memory." if cap > 0 else ". It needs a GPU with more memory."))
 
 
+def made_with(cfg: RemasterConfig, weights_dir: Path | None = None) -> dict:
+    from kukkiri import __version__
+    from kukkiri.weights import detector_name, file_id, own_restore_detector
+    from kukkiri.custom import detector_digest
+
+    det = None if cfg.vr else detector_name(cfg.version)
+    if det and weights_dir is not None and own_restore_detector(weights_dir, cfg.version) is not None:
+        det = "own"
+    meta = {"kukkiri": __version__, "model": f"kiyo-{cfg.version}" if cfg.version else None,
+            "detector": det, "sensitivity": cfg.sensitivity,
+            "ltx_strength": cfg.ltx_strength if cfg.ltx else None, "ltx_min_size": cfg.ltx_min_size if cfg.ltx else None}
+    if cfg.custom_detector and not cfg.vr:
+        meta.update(detector="own", detector_file=Path(cfg.custom_detector).name, detector_hash=detector_digest(cfg.custom_detector)[:8])
+    if cfg.custom_lora:
+        meta.update(lora=Path(cfg.custom_lora).name, lora_hash=file_id(cfg.custom_lora))
+    return meta
+
+
 def _ltx_strength(weights_dir: Path, cfg: RemasterConfig) -> dict:
     from kukkiri.weights import adapter_extra, lora_path
 
     kw = {"strength": cfg.ltx_strength, "version": cfg.version}
     if adapter_extra(cfg.version, cfg.ltx_strength):
-        kw["adapter"] = lora_path(weights_dir, cfg.version)
+        kw["adapter"] = Path(cfg.custom_lora) if cfg.custom_lora else lora_path(weights_dir, cfg.version)
     return kw
 
 
-def _load_full_frame(weights_dir: Path, cfg: RemasterConfig):
+FULL_FRAME_GB_PER_MP = 11.1
+FULL_FRAME_MARGIN_GB = 2.5
+
+
+def _full_frame_low_memory(info: dict, cfg: RemasterConfig, blocks: int | None) -> bool:
+    import torch
+
+    from kukkiri import full_frame, limits
+
+    gb = limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30)
+    h, w = int(info.get("height") or 0), int(info.get("width") or 0)
+    h, w = (-(-x // full_frame.SIDE) * full_frame.SIDE for x in _output_size(h, w, cfg.max_pixels) or (h, w))
+    need = h * w / 1e6 * FULL_FRAME_GB_PER_MP + (48 if blocks is None else blocks) * LTX_BLOCK_GB + FULL_FRAME_MARGIN_GB
+    return gb < need
+
+
+def _load_full_frame(weights_dir: Path, cfg: RemasterConfig, info: dict):
     from kukkiri.ltx import LtxRestorer
 
-    return LtxRestorer(weights_dir, compile=False, resident_blocks=_ltx_resident_blocks(), **_ltx_strength(weights_dir, cfg))
+    blocks = _ltx_resident_blocks()
+    return LtxRestorer(weights_dir, compile=False, resident_blocks=blocks, low_memory=_full_frame_low_memory(info, cfg, blocks),
+                       **_ltx_strength(weights_dir, cfg))
 
 
 _MODEL_CACHE: dict = {}
 
 
 def _above_1080p(info: dict, cfg: RemasterConfig) -> bool:
-    if cfg.vr:
-        return False
     h, w = int(info.get("height") or 0), int(info.get("width") or 0)
-    size = _output_size(h, w, cfg.max_pixels)
+    size = None if cfg.vr else _output_size(h, w, cfg.max_pixels)
     h, w = size if size else (h, w)
     return h * w > 1920 * 1088
 
@@ -287,16 +394,11 @@ def _reset_auto_env() -> None:
             os.environ[k] = v
 
 
-KIYO_BIG_FRAME_GB = 20
+KIYO_SMALL_GPU_GB = 20
 
 
-def _kiyo_big_frames(info: dict, cfg: RemasterConfig) -> None:
-    if cfg.ltx or device.pick() is not Device.CUDA:
-        return
-    h, w = int(info.get("height") or 0), int(info.get("width") or 0)
-    size = None if cfg.vr else _output_size(h, w, cfg.max_pixels)
-    h, w = size if size else (h, w)
-    if h * w <= 1920 * 1088:
+def _kiyo_small_gpu(cfg: RemasterConfig) -> None:
+    if cfg.ltx or device.pick() is not Device.CUDA or _small_card(10.5):
         return
     import torch
 
@@ -305,10 +407,10 @@ def _kiyo_big_frames(info: dict, cfg: RemasterConfig) -> None:
     if not torch.cuda.is_available():
         return
     gb = limits.gpu_gb(torch.cuda.get_device_properties(0).total_memory / 2**30)
-    if gb < KIYO_BIG_FRAME_GB:
+    if gb < KIYO_SMALL_GPU_GB:
         os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", "1")
         os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "2")
-        logger.info(f"kiyo on a {gb:.0f} GB GPU above 1080p: batch 1, 2 GB of frames on the GPU")
+        logger.info(f"kiyo on a {gb:.0f} GB GPU: batch 1, 2 GB of frames on the GPU")
 
 
 def face_note(face_tracks, fps: float, start_s: float = 0.0) -> str | None:
@@ -343,9 +445,10 @@ def _free_previous_models() -> None:
 
 
 def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch: int, big: bool = False):
+    _ONE_PASS[0] = bool(cfg.ltx and not cfg.full_frame and torch_cuda() and not _ltx_staged(big))
     if os.environ.get("KUKKIRI_KEEP_MODELS") != "1" or (cfg.ltx and _ltx_staged(big)):
         return _build_models(weights_dir, cfg, threshold, batch, big)
-    key = (str(weights_dir), cfg.version, cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_strength, threshold, batch)
+    key = (str(weights_dir), cfg.version, cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_strength, cfg.custom_lora, cfg.custom_detector, threshold, batch)
     if key not in _MODEL_CACHE:
         _MODEL_CACHE.clear()
         _MODEL_CACHE[key] = _build_models(weights_dir, cfg, threshold, batch)
@@ -355,7 +458,7 @@ def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch
 def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch: int, big: bool = False):
     from kukkiri.detector import CensorDetector, RFDETRSize
     from kukkiri.restorer import VideoRestorer
-    from kukkiri.weights import detector_checkpoint, restore_detector_dir, restorer_weights
+    from kukkiri.weights import detector_checkpoint, detector_name, own_restore_detector, restore_detector_dir, restorer_weights
 
     compile_ok = cfg.ltx and importlib.util.find_spec("triton") is not None and os.environ.get("KUKKIRI_LTX_COMPILE", "1") != "0"
     if compile_ok:
@@ -364,7 +467,20 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
         cur = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
         if cur is None or os.path.abspath(cur) == os.path.abspath(default_cache_dir()):
             os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(_compile_cache_dir(Path(weights_dir)))
-    det_dir = Path(weights_dir) / "vr" if cfg.vr else restore_detector_dir(weights_dir)
+    det_dir = Path(weights_dir) / "vr" if cfg.vr else restore_detector_dir(weights_dir, cfg.version)
+    custom = bool(cfg.custom_detector and not cfg.vr)
+    if custom:
+        from kukkiri.custom import detector_dir
+
+        det_dir = detector_dir(cfg.custom_detector, Path(weights_dir), cfg.version)
+    elif not cfg.vr and own_restore_detector(weights_dir, cfg.version) is not None:
+        logger.info(f"restoring with your own restore detector in {det_dir}, not detector {detector_name(cfg.version)}")
+    if not ((det_dir / "detector.pth").is_file() or (det_dir / "detector.safetensors").is_file()):
+        raise RuntimeError(f"the restore detector is missing from {det_dir}: run kukkiri download-weights "
+                           f"--model kiyo-{cfg.version} to complete the weights")
+    if not (det_dir / "detector.pth").is_file() and not (det_dir / "detector.json").is_file():
+        raise RuntimeError(f"{det_dir / 'detector.safetensors'} has no detector.json next to it: add the settings it "
+                           "was trained with, or remove it to use the published detector")
     detector = CensorDetector(detector_checkpoint(det_dir), size=RFDETRSize(cfg.detector_size), threshold=threshold,
                               device=device.pick().value)
     detector.fast = True
@@ -377,6 +493,9 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
             if not cfg.ltx:
                 os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "3")
             logger.info("TensorRT disabled on compute capability < 7.5 (Volta); using PyTorch FP16")
+    if custom and trt_ok and sys.platform == "win32":
+        trt_ok = False
+        logger.warning("the custom detector runs without TensorRT on Windows (finding mosaics is a little slower)")
     detector.trt = trt_ok
     small = _small_card(10.5)
     if small:
@@ -399,11 +518,11 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
                                 "libraries (nvcuvid, nvidia-encode) are not available here. In Docker, the container needs the "
                                 "driver's video capability (NVIDIA_DRIVER_CAPABILITIES with video, and a host that provides it)")
             restorer.ltx = None
-            restorer.make_ltx = lambda: LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=0,
-                                                    map_blocks=_ltx_map_blocks(),
+            restorer.make_ltx = lambda: LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=_ltx_staged_resident_blocks(big),
+                                                    map_blocks=_ltx_map_blocks(), low_memory=_ltx_low_memory(),
                                                     **_ltx_strength(weights_dir, cfg))
         else:
-            restorer.ltx = LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=_ltx_resident_blocks(),
+            restorer.ltx = LtxRestorer(weights_dir, device.pick().value, compile=compile_ok, resident_blocks=_ltx_resident_blocks(),
                                        **_ltx_strength(weights_dir, cfg))
         restorer.ltx_min_size = cfg.ltx_min_size
     os.environ.setdefault("KUKKIRI_PRIMARY_BATCH", str(batch))
@@ -419,11 +538,31 @@ def _output_size(height: int, width: int, max_pixels: int | None) -> tuple[int, 
     return int(height * f / 2) * 2, int(width * f / 2) * 2
 
 
+@contextlib.contextmanager
+def _one_opencv_thread(on: bool):
+    if not on:
+        yield
+        return
+    import cv2
+
+    before = cv2.getNumThreads()
+    cv2.setNumThreads(1)
+    try:
+        yield
+    finally:
+        cv2.setNumThreads(before)
+
+
+CUT_FLOAT_MB = 256
+
+
 def _cut_flags(batch, prev, cut_tv: float):
     import torch
     import torch.nn.functional as F
 
-    x = torch.cat([F.interpolate(f.permute(2, 0, 1)[None].float(), size=(36, 64), mode="area") for f in batch])
+    n = max(1, int(CUT_FLOAT_MB * 2**20 // (batch[0].shape[0] * batch[0].shape[1] * 12)))
+    x = torch.cat([F.interpolate(torch.stack(batch[i : i + n]).permute(0, 3, 1, 2).float(), size=(36, 64), mode="area")
+                   for i in range(0, len(batch), n)])
     q = (x / 32).long().clamp(0, 7)
     idx = (q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]).view(len(batch), -1)
     h = torch.zeros(len(batch), 512, device=x.device).scatter_add_(1, idx, torch.ones_like(idx, dtype=torch.float))
@@ -438,7 +577,7 @@ def _produce_jobs(detector, frames, source, gap: int, min_length: int, stats: di
     from kukkiri.tracker import GappedTracker
     from kukkiri.streaming import SpanEmitter
 
-    bq: queue.Queue = queue.Queue(maxsize=6)
+    bq: queue.Queue = queue.Queue(maxsize=HOST_QUEUE if getattr(frames, "host", False) else 6)
 
     def feed():
         try:
@@ -601,13 +740,29 @@ class _RawPart:
         self.stdin.close()
 
 
+def _uneven(video: Path, fps: float, n_frames: int, duration: float) -> bool:
+    from kukkiri.video_io import frame_repeats
+
+    try:
+        return bool(frame_repeats(video, fps, n_frames, duration))
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return False
+
+
 def stream_rate(info: dict, cfg: RemasterConfig, name: str = "", video: Path | None = None) -> tuple[float, int]:
-    from kukkiri.video_io import plausible_fps
+    from kukkiri.video_io import STANDARD_FPS, _cadence_fps, _dense_fps, plausible_fps
 
     fps = float(info.get("fps") or 30.0)
     n_frames = int(info.get("nb_frames") or 0)
     duration = float(info.get("video_duration") or 0)
     real = plausible_fps(fps, n_frames, duration, video)
+    if real != fps and video is not None and _cadence_fps(video) is None:
+        own = fps if fps <= 1.05 * STANDARD_FPS[-1] else _dense_fps(video)
+        if own and _uneven(video, own, n_frames, duration):
+            fps = own
+            while n_frames / duration < fps / 2 * 1.05 and fps > 30 * 1.05:
+                fps /= 2
+            real = fps
     if real != fps:
         logger.warning(f"{name}: declares {fps:.3f} fps but holds {n_frames} frames over {duration:.0f} s: "
                        f"stamping at {real:.3f}")
@@ -625,9 +780,54 @@ def _eta_s(done: int, n_frames: int, since_first_s: float) -> float | None:
     return max(0.0, n_frames - done) / ((done - 1) / max(since_first_s, 1e-3)) * 1.05
 
 
+_ONE_PASS = [False]
+
+
+def torch_cuda() -> bool:
+    import torch
+
+    return torch.cuda.is_available()
+
+
+def _one_pass_out_of_memory(e: BaseException) -> bool:
+    import torch
+
+    oom = isinstance(e, torch.OutOfMemoryError) or "CUDA out of memory" in str(e)
+    return oom and _ONE_PASS[0] and os.environ.get("KUKKIRI_LTX_STAGED") is None
+
+
+def _passes_after_oom(restore, live_dir=None):
+    try:
+        return restore()
+    except BaseException as e:
+        if not _one_pass_out_of_memory(e):
+            raise
+        logger.warning(f"kiyo-ltx ran out of GPU memory in one pass ({e}): restoring it again in passes")
+    from kukkiri import health
+
+    health.set_progress("GPU memory ran out: restoring in passes instead")
+    os.environ["KUKKIRI_LTX_STAGED"] = "1"
+    os.environ.setdefault("KUKKIRI_LTX_RESIDENT_BLOCKS", "0")
+    _ONE_PASS[0] = False
+    _MODEL_CACHE.clear()
+    _free_previous_models()
+    import gc
+
+    import torch
+
+    torch._dynamo.reset()
+    gc.collect()
+    torch.cuda.empty_cache()
+    if live_dir:
+        from kukkiri.mux import clear_live
+
+        clear_live(Path(live_dir))
+    return restore()
+
+
 def remaster(src: str | Path, dst: str | Path, weights_dir: str | Path, **kwargs) -> RemasterResult:
     try:
-        return _remaster_once(src, dst, weights_dir, **kwargs)
+        return _passes_after_oom(lambda: _remaster_once(src, dst, weights_dir, **kwargs), kwargs.get("live_dir"))
     except SourceTruncated as e:
         logger.warning(f"{e}: retrying from a repaired copy")
         expected, fps = e.expected, e.fps
@@ -640,27 +840,132 @@ def remaster(src: str | Path, dst: str | Path, weights_dir: str | Path, **kwargs
         got = int(probe(repaired).get("nb_frames") or 0)
         if got < expected - max(2, round(fps)):
             raise SourceTruncated(got, expected, fps)
-        if kwargs.get("live_dir"):
-            shutil.rmtree(kwargs["live_dir"], ignore_errors=True)
-        return _remaster_once(repaired, dst, weights_dir, **{**kwargs, "original": kwargs.get("original") or src})
+        if kwargs.get("patch"):
+            logger.warning("no patch file is written for a damaged video: it is restored from a repaired copy")
+        again = {**kwargs, "original": kwargs.get("original") or src, "patch": None}
+        r = _passes_after_oom(lambda: _remaster_once(repaired, dst, weights_dir, **again), kwargs.get("live_dir"))
+        if kwargs.get("patch"):
+            _drop_stale_patch(kwargs["patch"])
+        return r
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _patch_refusal(src: Path, cfg: RemasterConfig, copy: bool, section: bool, ffmpeg: str = "ffmpeg") -> str | None:
+    from kukkiri.patch import size_problem, starts_unshown
+    from kukkiri.video_io import probe
+    from kukkiri.video_io_gpu import gpu_readable_source
+
+    if copy:
+        return "a patch file cannot be written for a video that is cut or converted before it is restored"
+    if section or cfg.vr or cfg.full_frame:
+        return "a patch file cannot be written for a split restore, VR or --full-frame yet"
+    info = probe(src)
+    why = size_problem(int(info.get("width") or 0), int(info.get("height") or 0))
+    if why:
+        return why
+    if device.nv_video() and starts_unshown(src):
+        return "it starts with frames it does not show (a cut made without re-encoding)"
+    if gpu_readable_source(src, src.parent, ffmpeg=ffmpeg, only_check=True) is None:
+        return "its format is converted before it is restored"
+    return None
+
+
+def _no_patch(path: str | Path, why: str) -> None:
+    logger.warning(f"no patch file for this video: {why}")
+    _drop_stale_patch(path)
+
+
+def _drop_stale_patch(path: str | Path) -> None:
+    path = Path(path)
+    try:
+        if path.exists():
+            path.unlink()
+            logger.warning(f"removed the earlier patch file {path.name}: it is not of this restore")
+    except OSError as e:
+        logger.warning(f"could not remove the earlier patch file {path.name}, which is not of this restore: delete it "
+                       f"by hand ({e})")
+
+
+def _finish_patch(patcher, failed: list[str], total: int, stride: int) -> str:
+    from kukkiri.patch import fits
+
+    if not failed and total and not fits(patcher.frames, stride, total):
+        patcher.abort()
+        failed.append(f"the restore read {patcher.frames * stride} of the video's {total} frames, so it would not apply")
+    if not failed:
+        try:
+            patcher.close()
+        except (OSError, FFmpegError) as e:
+            failed.append(str(e))
+    if not failed:
+        return str(patcher.path)
+    logger.warning(f"the patch file could not be written; the restored video is complete: {failed[0]}")
+    _drop_stale_patch(patcher.path)
+    return ""
+
+
 STALE_WORK_H = 48
+IN_USE = "in-use.lock"
+_HELD: dict = {}
+
+
+def _make_work(scratch) -> Path:
+    from kukkiri.split import lock_file
+
+    work = Path(tempfile.mkdtemp(prefix="kukkiri_", dir=str(scratch) if scratch else None))
+    f = open(work / IN_USE, "w")
+    try:
+        lock_file(f)
+        _HELD[work] = f
+    except OSError:
+        f.close()
+        (work / IN_USE).unlink(missing_ok=True)
+    return work
+
+
+def _remove_work(work: Path) -> None:
+    f = _HELD.pop(work, None)
+    if f:
+        f.close()
+    shutil.rmtree(work, ignore_errors=True)
+
+
+def _abandoned(d: Path) -> bool:
+    from kukkiri.split import lock_file
+
+    age = time.time() - d.stat().st_mtime
+    if not (d / IN_USE).exists():
+        return age > STALE_WORK_H * 3600
+    if age < 5:
+        return False
+    with open(d / IN_USE, "r+") as f:
+        try:
+            lock_file(f)
+        except OSError:
+            return False
+    return True
 
 
 def sweep_stale_work(root: Path | None = None) -> None:
-    now = time.time()
     for d in Path(root or tempfile.gettempdir()).glob("kukkiri_*"):
         try:
-            if d.is_dir() and now - d.stat().st_mtime > STALE_WORK_H * 3600:
+            if d.is_dir() and _abandoned(d):
                 shutil.rmtree(d, ignore_errors=True)
         except OSError:
             pass
 
 
-def _remaster_once(
+def _remaster_once(*args, **kwargs) -> RemasterResult:
+    before = set(_HELD)
+    try:
+        return _restore_once(*args, **kwargs)
+    finally:
+        for work in set(_HELD) - before:
+            _remove_work(work)
+
+
+def _restore_once(
     src: str | Path,
     dst: str | Path,
     weights_dir: str | Path,
@@ -676,9 +981,10 @@ def _remaster_once(
     frame_range: tuple[int, int] | None = None,
     part: bool = False,
     subtitles: str | Path | None = None,
+    patch: str | Path | None = None,
 ) -> RemasterResult:
     _reset_auto_env()
-    from kukkiri.mux import LiveMuxer
+    from kukkiri.mux import LiveMuxer, fragment_idr_period, output_comment
     from kukkiri.geometry import CLIP
     from kukkiri.streaming import (
         CANVAS_SIZE,
@@ -698,7 +1004,13 @@ def _remaster_once(
     batch, gap, min_length, qp = cfg.batch, cfg.gap, cfg.min_length, cfg.qp
     bitrate_factor, min_bitrate, max_bitrate = cfg.bitrate_factor, cfg.min_bitrate, cfg.max_bitrate
     src, dst, weights_dir = Path(src), Path(dst), Path(weights_dir)
-    work = Path(tempfile.mkdtemp(prefix="kukkiri_", dir=str(scratch) if scratch else None))
+    if patch:
+        why = _patch_refusal(src, cfg, bool(original), bool(part or frame_range), ffmpeg)
+        if why and (original or part or frame_range or cfg.vr or cfg.full_frame):
+            raise Explained(why)
+        if why:
+            patch = _no_patch(patch, why)
+    work = _make_work(scratch)
     readable = gpu_readable_source(src, work, ffmpeg=ffmpeg)
     info = probe(readable)
     input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
@@ -718,13 +1030,13 @@ def _remaster_once(
         progress(ProgressEvent(0.0, "preparing", 0, n_frames))
     _free_previous_models()
     if cfg.full_frame:
-        detector, restorer, ltx = None, None, _load_full_frame(weights_dir, cfg)
+        detector, restorer, ltx = None, None, _load_full_frame(weights_dir, cfg, info)
     else:
         from kukkiri import health
 
         health.start_heartbeat()
         health.set_progress("loading models")
-        _kiyo_big_frames(info, cfg)
+        _kiyo_small_gpu(cfg)
         detector, restorer = _load_models(weights_dir, cfg, threshold, batch, _above_1080p(info, cfg))
     logger.info(
         f"remaster {src.name}: {n_frames} frames @ {fps:.3f} fps, {height}p, thr {threshold}, batch {batch}"
@@ -737,19 +1049,24 @@ def _remaster_once(
 
     t2 = time.time()
     scale_to = None if cfg.vr else _output_size(height, int(info.get("width") or 0), cfg.max_pixels)
+    if patch and scale_to:
+        patch = _no_patch(patch, "it is restored at a smaller size than its own")
     if stride > 1:
         logger.info(f"{fps:.3f} fps source: restoring 1 frame in {stride} ({fps / stride:.3f} fps out)")
         fps, n_frames = fps / stride, -(-n_frames // stride)
     rng = {"start": frame_range[0], "end": frame_range[1]} if frame_range else {}
     window = max(CLIP, min_length - 1) + gap + 32
-    capped = None
+    capped = pool = None
+    host = _vr_host_frames(cfg, scale_to or (height, int(info.get("width") or 0)))
     try:
         if device.nv_video():
-            _check_frame_room(scale_to or (height, int(info.get("width") or 0)), window)
+            _check_frame_room(scale_to or (height, int(info.get("width") or 0)), window, host)
             frames = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=_frame_budget(),
                                       min_window=window, **rng,
-                                      batch=_decode_batch(scale_to or (height, int(info.get("width") or 0)))
+                                      batch=HOST_BATCH if host else _decode_batch(scale_to or (height, int(info.get("width") or 0)))
                                       if getattr(restorer, "make_ltx", None) is not None else 32)
+            if host:
+                pool = frames.pool = _host_pool(frames, cfg)
         else:
             if frame_range:
                 raise RuntimeError("a part of a split restore needs NVIDIA's video decoder")
@@ -761,16 +1078,19 @@ def _remaster_once(
             raise
         import PyNvVideoCodec as nvc
 
-        shutil.rmtree(work, ignore_errors=True)
+        _remove_work(work)
         if not isinstance(e, nvc.PyNvVCException):
             raise
         logger.warning(f"{src.name}: GPU decoder cannot open the source: {' | '.join(str(e).strip().splitlines()[:3])}")
         raise SourceTruncated(0, n_frames, fps) from e
     n_all = n_frames
     n_frames = len(frames) if frame_range else n_frames or len(frames)
-    repeats = frame_repeats(src, fps, n_all, float(info.get("duration") or 0)) if stride == 1 else None
+    try:
+        repeats = frame_repeats(src, fps, int(info.get("nb_frames") or 0), float(info.get("duration") or 0), stride)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        repeats = None
     if repeats and frame_range:
-        repeats = repeats[frame_range[0] : frame_range[1]]
+        repeats = repeats[-(-frame_range[0] // stride) : -(-frame_range[1] // stride)]
     n_out = sum(repeats) if repeats else n_frames
     if repeats:
         logger.info(f"variable frame rate: {n_frames} frames over {info.get('duration')} s -> {n_out} at {fps:.3f} fps")
@@ -790,9 +1110,11 @@ def _remaster_once(
     mux = _RawPart(dst) if part else LiveMuxer(
         src, dst, fps, n_out / fps, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
         sar=info.get("sar"), size=(frames.hw[1], frames.hw[0]), rotation=info.get("rotation", 0), codec=cfg.codec,
-        subtitles=subtitles,
+        subtitles=subtitles, comment=output_comment(made_with(cfg, weights_dir)),
     )
-    idr_period = mux.idr_period(fps) if live_dir else None
+    idr_period = mux.idr_period(fps) if live_dir else fragment_idr_period(fps)
+    if part and not idr_period:
+        idr_period = LiveMuxer.idr_period(fps)
     writer = None
     if device.nv_video():
         try:
@@ -805,6 +1127,15 @@ def _remaster_once(
     if writer is None:
         writer = FfmpegVideoWriter(frames.hw[1], frames.hw[0], fps, qp, mux.stdin, max_bitrate=cap, idr_period=idr_period,
                                    ffmpeg=ffmpeg, codec=cfg.codec)
+    patcher = None
+    if patch:
+        from kukkiri.patch import FFMPEG_READER, GPU_READER, PatchWriter, identity, nvdec_matrix, pack_repeats
+
+        gpu = not isinstance(frames, FfmpegFrameStore)
+        matrix = nvdec_matrix(src) if gpu else "bt601"
+        patcher = PatchWriter(Path(patch), frames.hw[1], frames.hw[0], fps, {
+            **made_with(cfg, weights_dir), "source": identity(src), "fps": fps, "stride": stride, "repeats": pack_repeats(repeats),
+            "reader": GPU_READER if gpu else FFMPEG_READER, "matrix": matrix}, ffmpeg=ffmpeg, matrix=matrix)
     done = 0
     span = [0.0, 100.0]
     last = [0.0]
@@ -831,6 +1162,17 @@ def _remaster_once(
                 pct = span[0] + (span[1] - span[0]) * done / n_frames
                 progress(ProgressEvent(pct, "remaster", done, n_frames, eta))
 
+    patch_failed: list[str] = []
+
+    def layer_sink(fi, layer):
+        if patch_failed:
+            return
+        try:
+            patcher.write(layer, repeats[fi] if repeats and fi < len(repeats) else 1)
+        except (OSError, FFmpegError) as e:
+            patch_failed.append(str(e))
+            patcher.abort()
+
     source = producer = None
     try:
         if detector and detector.trt and not hasattr(detector, "_trt_ctx"):
@@ -847,6 +1189,8 @@ def _remaster_once(
 
             span[:] = STAGED_SPANS["remaster"]
             t_pass, last_event, first_done, clip_frames = [time.time()], [0.0], [None], [0, 0]
+            detect_s = [0.0]
+            d_lo, d_hi = STAGED_SPANS["detect"]
 
             from kukkiri import health
 
@@ -863,14 +1207,18 @@ def _remaster_once(
                 if stage == "ltx" and k >= 2 and first_done[0] and clip_frames[0] > first_done[0][1]:
                     t1, f1 = first_done[0]
                     eta = (clip_frames[1] - clip_frames[0]) * (now - t1) / (clip_frames[0] - f1)
+                    eta += detect_s[0] * (span[1] - span[0]) / (d_hi - d_lo)
                 elif stage == "detect" and k > 32:
                     eta = (n - k) * (now - t_pass[0]) / k
+                    eta += n * (now - t_pass[0]) / k * (100.0 - hi) / (hi - lo)
                 progress(ProgressEvent(lo + (hi - lo) * k / n, stage, k, n, eta))
 
             pass_progress("detect", 0, n_frames)
-            def pass_frames(min_window: int):
+            def pass_frames(min_window: int, batch: int = 32):
                 if device.nv_video():
-                    return SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0, min_window=min_window, **rng)
+                    store = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0, min_window=min_window,
+                                             batch=HOST_BATCH if host else batch, pool=pool, **rng)
+                    return store
                 return FfmpegFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0, min_window=min_window,
                                         ffmpeg=ffmpeg, **rng)
 
@@ -880,6 +1228,7 @@ def _remaster_once(
                                 lambda k, n: pass_progress("detect", k, n))
             if "error" in pstats:
                 raise pstats["error"]
+            detect_s[0] = time.time() - t_pass[0]
             detector = plan_frames = None
             staged.release_gpu()
             if progress:
@@ -893,8 +1242,9 @@ def _remaster_once(
                 clip_frames[:] = [fk, fn]
                 pass_progress("ltx", k, n)
 
-            results = staged.ltx_pass(events, pass_frames(CLIP + 64), ltx,
-                                      restorer.ltx_min_size, work / "ltx", ltx_progress)
+            low = _ltx_low_memory()
+            results = staged.ltx_pass(events, pass_frames(CLIP + 64, 8 if low else 32), ltx,
+                                      restorer.ltx_min_size, work / "ltx", ltx_progress, release_early=low)
             ltx = None
             health.pinned["bytes"] = 0
             staged.release_gpu()
@@ -927,7 +1277,9 @@ def _remaster_once(
             )
         if producer:
             producer.start()
-            touched = restore_stream(source, frames, restorer, sink, min_ahead=window)
+            with _one_opencv_thread(getattr(frames, "device", None) is not None):
+                touched = restore_stream(source, frames, restorer, sink, min_ahead=window,
+                                         layer_sink=layer_sink if patcher else None)
             producer.join()
         if "error" in pstats:
             raise pstats["error"]
@@ -935,6 +1287,8 @@ def _remaster_once(
             raise SourceTruncated(pstats["n_frames"], n_frames, fps)
         writer.close()
         _uncap(capped)
+        if pool is not None:
+            pool.close()
     except BaseException as e:
         logger.error(
             f"remaster failed after {done} frames written ({getattr(frames, 'decoded', '?')} decoded, "
@@ -949,9 +1303,13 @@ def _remaster_once(
         if producer is not None:
             producer.join(timeout=30)
         writer.abort()
+        if patcher and not patch_failed:
+            patcher.abort()
         why = mux.failure()
         mux.kill()
-        shutil.rmtree(work, ignore_errors=True)
+        _remove_work(work)
+        if pool is not None:
+            pool.close()
         if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceTruncated):
             raise RuntimeError(why) from e
         raise
@@ -972,9 +1330,15 @@ def _remaster_once(
 
     if progress:
         progress(ProgressEvent(99.0, "remux", n_frames, n_frames, 5.0))
-    mux.close()
+    try:
+        mux.close()
+    except BaseException:
+        if patcher and not patch_failed:
+            patcher.abort()
+        raise
+    patch_written = _finish_patch(patcher, patch_failed, int(info.get("nb_frames") or 0), stride) if patcher else ""
     publish_live()
-    shutil.rmtree(work, ignore_errors=True)
+    _remove_work(work)
     if progress:
         progress(ProgressEvent(100.0, "remux", n_frames, n_frames, 0.0))
     return RemasterResult(
@@ -995,4 +1359,5 @@ def _remaster_once(
         output_bytes=dst.stat().st_size,
         tracks=tracks,
         face_tracks=faces,
+        patch=patch_written,
     )

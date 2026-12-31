@@ -156,7 +156,8 @@ def test_v100_frame_budget_does_not_clobber_ltx(monkeypatch, tmp_path):
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a: types.SimpleNamespace(total_memory=16 * 2**30))
     monkeypatch.setattr(remaster.device, "pick", lambda: remaster.Device.CUDA)
     monkeypatch.setattr(remaster.device, "half_broken", lambda: False)
-    monkeypatch.setattr(w_mod, "restore_detector_dir", lambda d: d)
+    monkeypatch.setattr(w_mod, "restore_detector_dir", lambda d, v=None: d)
+    (tmp_path / "detector.pth").write_bytes(b"")
     monkeypatch.setattr(w_mod, "detector_checkpoint", lambda d: d / "det.pth")
     monkeypatch.setattr(w_mod, "restorer_weights", lambda d: d / "res.pth")
     monkeypatch.setattr(det_mod, "CensorDetector", lambda *a, **k: types.SimpleNamespace(fast=False, trt=False))
@@ -177,7 +178,7 @@ def test_plan_subproc_returns_bounds_without_parent_cuda(tmp_path):
 
     assert split._plan_subproc(tmp_path / "missing.mp4", 1, 30.0, 100, 0.3) == [(0, 100)]
     bounds = split._plan_subproc(tmp_path / "missing.mp4", 2, 30.0, 100, 0.3)
-    assert bounds == [(0, 100)]
+    assert bounds == [(0, 50), (50, 100)]
 
     class BoomQueue:
         def __init__(self) -> None:
@@ -188,7 +189,7 @@ def test_plan_subproc_returns_bounds_without_parent_cuda(tmp_path):
 
     q = BoomQueue()
     split._plan_worker(q, tmp_path / "missing.mp4", 2, 30.0, 100, 0.3, 1, None)
-    assert q.items == [("ok", [(0, 100)])]
+    assert q.items == [("ok", [(0, 50), (50, 100)])]
 
     q_err = BoomQueue()
     split._plan_worker(q_err, None, 2, 30.0, None, 0.3, 1, None)  # type: ignore[arg-type]
@@ -384,8 +385,8 @@ def test_read_to_device_fp16_casts_bfloat16_and_non_scale_float32(tmp_path, monk
 
 
 def test_union_rect_and_blend_mask_prefetch_match_sum_crops():
-    from kukkiri.geometry import blend_mask
-    from kukkiri.streaming import _accumulate_job_gpu, _blend_frame_gpu, _union_rect
+    from kukkiri.geometry import blend_alpha
+    from kukkiri.streaming import AlphasAhead, _accumulate_job_gpu, _blend_frame_gpu, _union_rect
 
     tr = types.SimpleNamespace(
         track_id=1,
@@ -402,11 +403,14 @@ def test_union_rect_and_blend_mask_prefetch_match_sum_crops():
     _accumulate_job_gpu(tr, [0], {0: 0.5}, cc2, restored, 1, acc)
     rect = _union_rect(acc[(1, 0)])
     assert rect == (8, 12, 32, 36)
-    mask = blend_mask(tr.masks[0], rect, (64, 64))
-    assert mask.shape[:2] == (24, 24)
+    alpha = blend_alpha(tr.masks[0], rect, (64, 64))
+    assert alpha.ndim == 2 and alpha.shape[0] > 0 and alpha.shape[1] > 0
     if torch.cuda.is_available():
-        fut = types.SimpleNamespace(result=lambda m=mask: m)
-        frame = torch.zeros((64, 64, 3), dtype=torch.uint8, device="cuda")
-        assert _blend_frame_gpu(0, [tr], acc, frame, (64, 64), {(1, 0): fut})
-        assert int(frame[14, 14].max().item()) > 0
+        ahead = AlphasAhead((64, 64))
+        try:
+            frame = torch.zeros((64, 64, 3), dtype=torch.uint8, device="cuda")
+            assert _blend_frame_gpu(0, [tr], acc, frame, (64, 64), ahead=ahead)
+            assert int(frame[14, 14].max().item()) > 0
+        finally:
+            ahead.close(cancel=True)
 

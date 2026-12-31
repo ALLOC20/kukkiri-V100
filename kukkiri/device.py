@@ -15,7 +15,6 @@ if TYPE_CHECKING:
 
 class Device(str, Enum):
     CUDA = "cuda"
-    MPS = "mps"
     CPU = "cpu"
 
 
@@ -30,10 +29,6 @@ def pick() -> Device:
     env = os.environ.get("KUKKIRI_DEVICE")
     if env:
         return Device(env)
-    import torch
-
-    if not torch.cuda.is_available() and torch.backends.mps.is_available():
-        return Device.MPS
     return Device.CUDA
 
 

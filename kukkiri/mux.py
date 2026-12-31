@@ -6,12 +6,15 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from fractions import Fraction
 from pathlib import Path
 
 SEGMENT_S = 4
-HLS_TIME = SEGMENT_S - 0.1
+HLS_TIME = 0.5
+FRAGMENT_S = 2
 logger = logging.getLogger(__name__)
 
 
@@ -21,6 +24,31 @@ def exact_frame_times(fps: float) -> tuple[str, list[str]]:
     if sys.platform == "darwin":
         setts += f":duration={r.denominator}/({r.numerator}*TB)"
     return f"{r.numerator}/{r.denominator}", ["-bsf:v", setts]
+
+
+def fragment_idr_period(fps: float) -> int | None:
+    return max(1, round(FRAGMENT_S * fps)) if os.environ.get("KUKKIRI_WATCHABLE") == "1" else None
+
+
+def settings_text(meta: dict) -> str:
+    parts = [str(meta.get("model") or "kukkiri")]
+    if meta.get("lora"):
+        parts[0] += f", own LoRA {meta['lora']}" + (f" ({meta['lora_hash']})" if meta.get("lora_hash") else "")
+    if meta.get("detector"):
+        parts[0] += ", own detector" if meta["detector"] == "own" else f", detector {meta['detector']}"
+    if meta.get("detector_file"):
+        parts[0] += f" {meta['detector_file']}" + (f" ({meta['detector_hash']})" if meta.get("detector_hash") else "")
+    if meta.get("ltx_strength") is not None:
+        parts.append(f"strength {meta['ltx_strength']:g}")
+    if meta.get("sensitivity"):
+        parts.append(f"sensitivity {meta['sensitivity']}")
+    if meta.get("ltx_min_size") is not None:
+        parts.append(f"min area {100 * meta['ltx_min_size']:g}%")
+    return ", ".join(parts)
+
+
+def output_comment(meta: dict) -> str:
+    return f"restored with kukkiri {meta.get('kukkiri') or '?'}, {settings_text(meta)}"
 
 
 def partial_path(dst: Path) -> Path:
@@ -53,36 +81,125 @@ class _PipeReader(io.RawIOBase):
         super().close()
 
 
+LIVE_FILES = ("index.m3u8", "init.mp4", "seg_*.m4s", "index.m3u8.tmp", "init.mp4.tmp", "seg_*.m4s.tmp", "upload/index.m3u8")
+
+
+def clear_live(live_dir: Path) -> None:
+    live_dir.mkdir(parents=True, exist_ok=True)
+    for pattern in LIVE_FILES:
+        for path in live_dir.glob(pattern):
+            _unlink(path)
+
+
+def _close_unfinished(container, live_dir: Path) -> None:
+    playlist = live_dir / "index.m3u8"
+    before = playlist.read_text() if playlist.exists() else ""
+    container.close()
+    if before:
+        tmp = playlist.with_name("index.m3u8.tmp")
+        tmp.write_text(before)
+        for _ in range(20):
+            try:
+                tmp.replace(playlist)
+                break
+            except PermissionError:
+                time.sleep(0.1)
+        else:
+            playlist.write_text(before)
+            _unlink(tmp)
+    else:
+        _unlink(playlist)
+    listed = set(before.splitlines())
+    for seg in live_dir.glob("seg_*.m4s"):
+        if seg.name not in listed:
+            _unlink(seg)
+
+
+def _copy(pkt):
+    import av
+
+    c = av.Packet(bytes(pkt))
+    c.pts, c.dts, c.duration, c.time_base, c.is_keyframe = pkt.pts, pkt.dts, pkt.duration, pkt.time_base, pkt.is_keyframe
+    return c
+
+
 class GrowingMp4:
 
-    def __init__(self, src: Path, out: Path, fps: float, duration_s: float, codec: str = "h264"):
+    def __init__(self, src: Path, out: Path, fps: float, duration_s: float, codec: str = "h264",
+                 live_dir: Path | None = None, sar: tuple[int, int] | None = None):
+        self.live_dir, self.sar = live_dir, sar
         rfd, wfd = os.pipe()
         self.stdin = os.fdopen(wfd, "wb")
         self.frames = 0
         self.error: BaseException | None = None
-        self._stopping = False
+        self._stopping = self._resumable = False
         self._read = _PipeReader(rfd)
         self._thread = threading.Thread(target=self._run, args=(Path(src), Path(out), fps, duration_s, codec), daemon=True)
         self._thread.start()
 
     def _run(self, src: Path, out_path: Path, fps: float, duration_s: float, codec: str) -> None:
+        files: list = []
         try:
             import av
 
             r = Fraction(fps).limit_denominator(1001)
             tb = 1 / r
             vin = av.open(self._read, format=codec, options={"framerate": f"{r.numerator}/{r.denominator}"})
+            files.append(vin)
             out = av.open(str(out_path), "w", format="mp4",
-                          options={"movflags": "delay_moov+default_base_moof", "frag_duration": "2000000"})
-            vs = out.add_stream_from_template(vin.streams.video[0])
-            vs.time_base = tb
-            if codec == "hevc":
-                vs.codec_tag = "hvc1"
-            ain = av.open(str(src))
-            audio = {s.index: out.add_stream_from_template(s) for s in ain.streams.audio}
+                          options={"movflags": "delay_moov+default_base_moof+frag_keyframe", "frag_duration": str(FRAGMENT_S * 1000000)})
+            files.append(out)
+            try:
+                ain = av.open(str(src), metadata_errors="replace")
+            except TypeError:
+                ain = av.open(str(src))
+            files.append(ain)
+
+            def streams(o) -> tuple:
+                vs = o.add_stream_from_template(vin.streams.video[0])
+                vs.time_base = tb
+                if codec == "hevc":
+                    vs.codec_tag = "hvc1"
+                if self.sar and o is not out:
+                    vs.sample_aspect_ratio = Fraction(*self.sar)
+                return o, vs, {s.index: o.add_stream_from_template(s) for s in ain.streams.audio}
+
+            live: list = []
+
+            def live_stopped(e: BaseException) -> None:
+                logger.warning(f"the live stream stopped: {e!r}; the restore goes on")
+                try:
+                    live.pop()[0].close()
+                except Exception:
+                    pass
+
+            if self.live_dir:
+                try:
+                    live.append(streams(av.open((self.live_dir / "index.m3u8").as_posix(), "w", format="hls", options={
+                        "hls_time": str(HLS_TIME), "hls_playlist_type": "event", "hls_list_size": "0",
+                        "hls_segment_type": "fmp4", "hls_fmp4_init_filename": "init.mp4",
+                        "hls_segment_filename": (self.live_dir / "seg_%05d.m4s").as_posix(),
+                        "hls_flags": "temp_file+independent_segments"})))
+                except Exception as e:
+                    logger.warning(f"the live stream stopped: {e!r}; the restore goes on")
+            _, vs, audio = streams(out)
+
+            def mux(pkt, source: int | None = None) -> None:
+                if live:
+                    try:
+                        one = _copy(pkt)
+                        one.stream = live[0][1] if source is None else live[0][2][source]
+                        live[0][0].mux(one)
+                    except Exception as e:
+                        live_stopped(e)
+                pkt.stream = vs if source is None else audio[source]
+                out.mux(pkt)
+
             start = (ain.start_time or 0) / 1e6
             packets = ain.demux(*ain.streams.audio) if audio else iter(())
             pending = next(packets, None)
+
+            last_dts: dict[int, int] = {}
 
             def audio_until(t: float) -> None:
                 nonlocal pending
@@ -100,36 +217,96 @@ class GrowingMp4:
                     pending.pts -= shift
                     if pending.dts is not None:
                         pending.dts -= shift
-                    pending.stream = audio[pending.stream.index]
-                    out.mux(pending)
+                        prev = last_dts.get(pending.stream.index)
+                        if prev is not None and pending.dts <= prev:
+                            step = prev + 1 - pending.dts
+                            pending.dts += step
+                            pending.pts += step
+                        last_dts[pending.stream.index] = pending.dts
+                    mux(pending, pending.stream.index)
                     pending = next(packets, None)
 
             for pkt in vin.demux(vin.streams.video[0]):
                 if pkt.size == 0:
                     continue
-                pkt.stream, pkt.time_base = vs, tb
+                pkt.time_base = tb
                 pkt.pts = pkt.dts = self.frames
                 pkt.duration = 1
-                out.mux(pkt)
+                mux(pkt)
                 self.frames += 1
                 audio_until(float(self.frames * tb))
             if not self._stopping:
                 audio_until(duration_s)
+            if live:
+                try:
+                    if self._resumable:
+                        _close_unfinished(live[0][0], self.live_dir)
+                    else:
+                        live[0][0].close()
+                except Exception as e:
+                    live_stopped(e)
             out.close()
             vin.close()
             ain.close()
         except BaseException as e:
             self.error = e
+            for f in files:
+                try:
+                    f.close()
+                except Exception:
+                    pass
         finally:
             self._read.close()
 
-    def close(self, stopping: bool = False) -> None:
-        self._stopping = stopping
+    def close(self, stopping: bool = False, resumable: bool = False) -> None:
+        self._stopping, self._resumable = stopping, resumable
         try:
             self.stdin.close()
         except OSError:
             pass
         self._thread.join()
+
+
+class PipedMp4:
+
+    def __init__(self, out: Path, fps: float, codec: str = "h264", ffmpeg: str = "ffmpeg"):
+        rate, stamp = exact_frame_times(fps)
+        self.error: BaseException | None = None
+        self._err = tempfile.TemporaryFile()
+        self._p = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error", "-f", codec, "-r", rate, "-i", "-", "-c", "copy",
+                                    *stamp, "-f", "mp4", str(out)], stdin=subprocess.PIPE, stderr=self._err)
+        self.stdin = self._p.stdin
+
+    def close(self, stopping: bool = False, resumable: bool = False) -> None:
+        try:
+            self.stdin.close()
+        except OSError:
+            pass
+        if stopping:
+            self._p.kill()
+        if self._p.wait() != 0 and not stopping and self.error is None:
+            self._err.seek(0)
+            self.error = RuntimeError(self._err.read().decode(errors="replace")[-1000:].strip())
+
+
+def _has_av() -> bool:
+    try:
+        import av
+    except ImportError:
+        return False
+    return True
+
+
+def _has_video(path: Path) -> bool | None:
+    from kukkiri.errors import NoVideoTrack
+    from kukkiri.video_io import probe
+
+    try:
+        return bool(probe(path))
+    except NoVideoTrack:
+        return False
+    except Exception:
+        return None
 
 
 class LiveMuxer:
@@ -146,6 +323,7 @@ class LiveMuxer:
         rotation: float = 0,
         codec: str = "h264",
         subtitles: Path | None = None,
+        comment: str | None = None,
     ):
         self.src, self.dst, self.live_dir = Path(src), Path(dst), Path(live_dir) if live_dir else None
         self.subtitles = Path(subtitles) if subtitles else None
@@ -153,36 +331,29 @@ class LiveMuxer:
         self._seen: set[Path] = set()
         self._playlist_dirty = False
         self.dst.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [ffmpeg, "-y", "-loglevel", "error", "-hide_banner"]
-        rate, stamp = exact_frame_times(fps)
         if sar:
             n, d = sar
             dar = Fraction(size[0] * n, size[1] * d)
             aspect = f"{dar.numerator}:{dar.denominator}"
-            stamp = ["-bsf:v", f"{stamp[1]},{codec}_metadata=sample_aspect_ratio={n}/{d}", "-aspect", aspect]
-        self.cut = cut = ["-t", f"{duration_s:.3f}"]
-        self.video_only = None if self.live_dir else partial_path(self.dst)
-        if self.video_only:
-            self.final = ["-bsf:v", f"{codec}_metadata=sample_aspect_ratio={sar[0]}/{sar[1]}", "-aspect", aspect] if sar else []
-            if codec == "hevc":
-                self.final += ["-tag:v", "hvc1"]
-            self.growing = GrowingMp4(self.src, self.video_only, fps, duration_s, codec)
-            self.stdin = self.growing.stdin
-            return
-        cmd += ["-framerate", rate, "-f", codec, "-i", "pipe:0", *cut, "-i", str(self.src)]
-        cmd += ["-max_interleave_delta", "0"]
-        if self.live_dir:
-            self.live_dir.mkdir(parents=True, exist_ok=True)
-            cmd += [
-                "-map", "0:v:0", "-map", "1:a?", "-c", "copy", *stamp,
-                "-f", "hls", "-hls_time", str(HLS_TIME), "-hls_playlist_type", "event", "-hls_list_size", "0",
-                "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
-                "-hls_segment_filename", str(self.live_dir / "seg_%05d.m4s"),
-                "-hls_flags", "temp_file+independent_segments", str(self.playlist),
-            ]
-        cmd += ["-map", "0:v:0", "-map", "1:a?", "-c", "copy", *stamp, "-movflags", "+faststart", str(self.dst)]
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.stdin = self.proc.stdin
+        self.cut = ["-t", f"{duration_s:.3f}"]
+        self.video_only = partial_path(self.dst)
+        self.final = ["-bsf:v", f"{codec}_metadata=sample_aspect_ratio={sar[0]}/{sar[1]}", "-aspect", aspect] if sar else []
+        if codec == "hevc":
+            self.final += ["-tag:v", "hvc1"]
+        if comment:
+            self.final += ["-metadata", f"comment={comment}"]
+        live = self.live_dir
+        if live:
+            try:
+                clear_live(live)
+            except OSError as e:
+                logger.warning(f"the live stream stopped: {e!r}; the restore goes on")
+                live = None
+        if live or _has_av():
+            self.growing = GrowingMp4(self.src, self.video_only, fps, duration_s, codec, live, sar)
+        else:
+            self.growing = PipedMp4(self.video_only, fps, codec, ffmpeg)
+        self.stdin = self.growing.stdin
 
     @staticmethod
     def idr_period(fps: float) -> int:
@@ -227,20 +398,8 @@ class LiveMuxer:
         return snap
 
     def close(self) -> None:
-        if self.video_only:
-            self._finish()
-            return
-        try:
-            _, err = self.proc.communicate()
-        except BrokenPipeError:
-            _, err = self.proc.communicate()
-        if self.proc.returncode != 0:
-            raise RuntimeError(f"ffmpeg mux failed ({self.proc.returncode}): {err.decode(errors='replace')[-2000:]}")
+        self._finish()
         self._playlist_dirty = True
-        if self.subtitles:
-            from kukkiri.video_io import add_subtitles
-
-            add_subtitles(self.dst, self.subtitles, self.ffmpeg, duration=float(self.cut[1]))
 
     def _finish(self) -> None:
         self.growing.close()
@@ -275,13 +434,17 @@ class LiveMuxer:
         if r is None or (r.returncode != 0 and subtitles[1]):
             logger.warning(f"could not keep the subtitles; the video is written without them: {why}")
             r = mux(([], []))
-        if r.returncode != 0:
+        failed = f"ffmpeg mux failed ({r.returncode})" if r.returncode != 0 else None
+        if failed is None and _has_video(self.dst) is False and _has_video(self.video_only):
+            failed = f"{self.dst.name} has no video track"
+            _unlink(self.dst)
+        if failed:
             kept = self.dst.with_name(self.dst.stem + ".unfinished.mp4")
             try:
                 self.video_only.replace(kept)
             except OSError:
                 kept = self.video_only
-            raise RuntimeError(f"ffmpeg mux failed ({r.returncode}); the restored video is kept as {kept}: "
+            raise RuntimeError(f"{failed}; the restored video is kept as {kept}: "
                                f"{r.stderr.decode(errors='replace')[-2000:]}")
         if os.environ.get("KUKKIRI_KEEP_PART") != "1":
             _unlink(self.video_only)
@@ -304,16 +467,8 @@ class LiveMuxer:
         return [] if own else [*self.cut, "-i", str(self.subtitles)], opts + subtitle_end(self.ffmpeg, self._length())
 
     def failure(self) -> str | None:
-        if self.video_only:
-            return f"mux failed: {self.growing.error!r}" if self.growing.error else None
-        if self.proc.poll() in (None, 0):
-            return None
-        return f"ffmpeg mux failed ({self.proc.returncode}): {self.proc.stderr.read().decode(errors='replace')[-2000:]}"
+        return f"mux failed: {self.growing.error!r}" if self.growing.error else None
 
-    def kill(self) -> None:
-        if self.video_only:
-            self.growing.close(stopping=True)
-            _unlink(self.video_only)
-            return
-        if self.proc.poll() is None:
-            self.proc.kill()
+    def kill(self, resumable: bool = False) -> None:
+        self.growing.close(stopping=True, resumable=resumable)
+        _unlink(self.video_only)
